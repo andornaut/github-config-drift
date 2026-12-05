@@ -12,7 +12,8 @@ For version mismatches, update canon and all copies to the newer supported relea
 after checking compatibility, even when the majority still uses the older release.
 Review non-version deviations before deciding whether to repair them.
 
-Run `python3 check-drift.py` in this repository first. It compares the shared
+Run `python3 check-drift.py` in this repository first. It discovers eligible
+checkouts under `~/src` and compares their published files. It checks the shared
 configuration files (`.golangci.yml`, `ruff.toml`, `.markdownlint-cli2.yaml`,
 `eslint.config.base.mjs`, `.husky/pre-commit` and
 `.github/workflows/ai-attributions.yml`), the prettier entry in `.lintstagedrc`,
@@ -42,20 +43,17 @@ asserting current state is not.
 
 ## Scope
 
-Audit repositories owned by the operator, excluding:
-
-- **Archived repos**: read-only, never modify.
-- **Forks**: `.github/` and settings are upstream's. Exclude them from pattern
-  derivation as well, or they skew the majority.
+Use the same repository list for every audit layer. It includes repositories
+owned by the operator, checked out under the source directory, and classified
+by GitHub as active and non-fork.
 
 ```bash
-gh api --paginate 'user/repos?per_page=100&affiliation=owner' > repos.json
+python3 check-drift.py --list-repos
 ```
 
-`user/repos` omits merge settings (`allow_squash_merge`, `delete_branch_on_merge`,
-`allow_auto_merge`) and `security_and_analysis`. Those need a per-repo
-`gh api repos/OWNER/NAME`. Fetch them in parallel; treat a list-endpoint `false` for
-those fields as "not reported", not as the real value.
+Pass the same `--source-dir DIR` to both commands if the user names a different
+source directory. Use `--all-remote` for both only when the user requests the
+full GitHub inventory, including repositories without a local checkout.
 
 ## Gather
 

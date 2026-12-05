@@ -13,13 +13,15 @@ than pretending it cannot happen.
 
 ## What it covers
 
-`check-drift.py` lists every repository owned by `andornaut` that is neither
-archived nor a fork, reads each one's files through `gh api`, and compares them
-with [`configs/`](./configs). It clones nothing.
+`check-drift.py` discovers checkouts under `~/src` by default. It uses their
+GitHub origins to select repositories owned by `andornaut` and checks GitHub
+for archive and fork status. It reads the selected repositories' published files
+through `gh api` and compares them with [`configs/`](./configs).
 
-The listing is the public endpoint rather than the authenticated one: a workflow's
-`GITHUB_TOKEN` is not a user, so `user/repos` returns nothing for it. A repository
-created tomorrow is swept the following Monday with no edit here.
+Use `--source-dir DIR` for a different checkout root. The scheduled workflow
+uses `--all-remote` to sweep all active, non-fork repositories owned by
+`andornaut`. It uses the public owner listing, which is available to the
+workflow's `GITHUB_TOKEN`.
 
 `--exclude` drops a repository from that listing. A repository named with `--repo`
 is read whatever the exclusions say.
@@ -117,20 +119,24 @@ the canonical action pins, `agents-files`, `emdashes` and `fetch-depth`.
 [ai-attributions](https://github.com/andornaut/ai-attributions) is the other
 estate-wide checker, arranged the opposite way: it is a published GitHub Action
 that each repository runs on itself, over its own git history. This is one
-workflow, in one repository, reading all the others through the API. A local
-checkout is never consulted, so a stale one cannot skew a result.
+workflow, in one repository, reading all the others through the API. Local
+checkouts determine scope, and the comparison uses GitHub's published files.
 
 ## Running it
 
 ```bash
-python3 check-drift.py                     # report, exit 1 on drift, 2 if it could not finish
-python3 check-drift.py --repo gog          # one repository
-python3 check-drift.py --exclude andornaut # every repository but one, repeatable
+python3 check-drift.py                     # audit eligible checkouts under ~/src
+python3 check-drift.py --list-repos        # print the names selected for the audit
+python3 check-drift.py --exclude andornaut # omit a repository, repeatable
+python3 check-drift.py --repo gog          # one named repository
+python3 check-drift.py --all-remote        # audit the full GitHub owner inventory
 ```
 
 It reads each file through `gh api`, so it needs `gh` authenticated. The `Drift`
 workflow runs it on Mondays at 07:00 UTC, and on a push to `main` touching
 `configs/`, the script, or the workflow itself.
+
+The audit exits 0 when clean, 1 when it finds drift, and 2 when it cannot finish.
 
 ## Developing
 
