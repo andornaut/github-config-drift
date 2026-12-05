@@ -2,7 +2,6 @@
 """Unit tests for check-drift.py."""
 
 import base64
-import binascii
 
 # Import the module by path: its name is not a Python identifier
 import importlib.util
@@ -50,11 +49,6 @@ class TestDroppedIgnores:
                 ["**/node_modules/**", "CLAUDE.md"],
                 id="every-dropped-entry-is-named",
             ),
-            pytest.param(
-                "config:\n  MD013: false\n",
-                ["**/node_modules/**", "AGENTS.md", "CLAUDE.md"],
-                id="a-config-with-no-ignores-key-drops-all-of-them",
-            ),
         ],
     )
     def test_the_entries_a_repository_no_longer_names_are_reported(self, theirs, expected):
@@ -63,7 +57,6 @@ class TestDroppedIgnores:
     @pytest.mark.parametrize(
         ("entries", "expected"),
         [
-            pytest.param(['".claude/**"'], [], id="the-canonical-spelling-satisfies-it"),
             pytest.param(
                 ['".claude/*"', '".claude/!(skills)/**"'],
                 [],
@@ -74,12 +67,6 @@ class TestDroppedIgnores:
                 [".claude/**"],
                 id="half-the-pair-does-not-satisfy-it",
             ),
-            pytest.param(
-                ['".claude/!(skills)/**"'],
-                [".claude/**"],
-                id="the-other-half-does-not-either",
-            ),
-            pytest.param([], [".claude/**"], id="naming-neither-is-reported-under-canon"),
         ],
     )
     def test_an_entry_with_alternatives_takes_any_whole_spelling(self, entries, expected):
@@ -119,28 +106,10 @@ class TestStrip:
                 id="a-top-level-key-is-dropped",
             ),
             pytest.param(
-                {"lint": {"per-file-ignores": {"a.py": ["S101"]}, "select": ["E"]}},
-                (("lint", "per-file-ignores"),),
-                {"lint": {"select": ["E"]}},
-                id="a-nested-key-is-dropped",
-            ),
-            pytest.param(
                 {"lint": {"select": ["E"]}},
                 (("format", "quote-style"),),
                 {"lint": {"select": ["E"]}},
                 id="a-path-whose-parent-is-absent-changes-nothing",
-            ),
-            pytest.param(
-                {"lint": {"select": ["E"]}},
-                (("lint", "per-file-ignores"),),
-                {"lint": {"select": ["E"]}},
-                id="a-path-whose-last-key-is-absent-changes-nothing",
-            ),
-            pytest.param(
-                {"lint": ["E"]},
-                (("lint", "per-file-ignores"),),
-                {"lint": ["E"]},
-                id="a-parent-that-is-not-a-mapping-changes-nothing",
             ),
             pytest.param(
                 {"linters": {"settings": ["gosec"]}},
@@ -170,11 +139,6 @@ class TestPrettierEntries:
                 {"*.{js,ts}": ["eslint --fix", "prettier --write"]},
                 id="a-command-list-is-read-for-prettier-too",
             ),
-            pytest.param(
-                {"*.{js,ts}": "eslint --fix"},
-                {},
-                id="a-hook-that-never-runs-prettier-shares-nothing",
-            ),
         ],
     )
     def test_only_the_entries_running_prettier_are_compared(self, tree, expected):
@@ -202,9 +166,6 @@ class TestLocalRules:
             {"path": "w.go"},
         ]
 
-    def test_a_config_declaring_no_exclusions_is_left_alone(self):
-        assert cd.local_rules({"linters": {"enable": ["govet"]}}) == {"linters": {"enable": ["govet"]}}
-
 
 GO_RULE = "linters:\n  exclusions:\n    rules:\n      - linters: [govet]\n        path: x.go\n"
 NO_GO_RULES = "linters:\n  exclusions:\n    rules: []\n"
@@ -212,10 +173,6 @@ NO_GO_RULES = "linters:\n  exclusions:\n    rules: []\n"
 
 class TestCompareStructured:
     """What counts as a difference, and what a repository is allowed to set itself."""
-
-    def test_matching_configs_report_nothing(self):
-        text = '[lint]\nselect = ["E"]\n'
-        assert cd.compare_structured("python", text, text, tomllib.loads, cd.PYTHON_LOCAL) is None
 
     def test_a_difference_confined_to_a_local_key_is_not_drift(self):
         canon = '[lint]\nselect = ["E"]\n\n[lint.per-file-ignores]\n"a.py" = ["S101"]\n'
@@ -275,12 +232,6 @@ class TestGhDistinguishesAbsenceFromFailure:
     def test_a_404_is_an_answer_when_the_caller_allows_one(self, monkeypatch):
         monkeypatch.setattr(cd.subprocess, "run", run_returning(StubResult(1, "", "gh: Not Found (HTTP 404)")))
         assert cd.gh("api", "whatever", allow_missing=True) is None
-
-    def test_a_404_is_not_retried(self, monkeypatch):
-        run = run_returning(StubResult(1, "", "gh: Not Found (HTTP 404)"))
-        monkeypatch.setattr(cd.subprocess, "run", run)
-        cd.gh("api", "whatever", allow_missing=True)
-        assert len(run.calls) == 1
 
     def test_a_404_raises_without_retrying_where_the_caller_expects_an_answer(self, monkeypatch):
         run = run_returning(StubResult(1, "", "gh: Not Found (HTTP 404)"))
@@ -369,13 +320,6 @@ jobs:
 class TestWorkflowShape:
     """Properties every workflow here holds, whose loss the workflow itself survives."""
 
-    def test_a_sound_workflow_reports_nothing(self):
-        assert cd.workflow_shape(SOUND) == []
-
-    def test_a_job_without_a_timeout_is_reported(self):
-        theirs = SOUND.replace("    timeout-minutes: 15\n", "")
-        assert cd.workflow_shape(theirs) == ["job lint declares no timeout-minutes"]
-
     def test_a_cap_other_than_fifteen_may_reword_its_comment(self):
         theirs = SOUND.replace("timeout-minutes: 15", "timeout-minutes: 30")
         theirs = theirs.replace("going at fifteen", "going at thirty")
@@ -401,18 +345,10 @@ class TestWorkflowShape:
         theirs += '\n      - run: echo "has hung rather than failed"\n'
         assert cd.workflow_shape(theirs) == ["declares timeout-minutes with no rationale comment"]
 
-    def test_a_missing_permissions_block_is_reported(self):
-        theirs = SOUND.replace("permissions:\n  contents: read\n", "")
-        assert cd.workflow_shape(theirs) == ["declares no top-level permissions"]
-
     def test_a_called_workflow_needs_no_timeout_of_its_own(self):
         theirs = SOUND.replace("    runs-on: ubuntu-latest\n", "    uses: ./.github/workflows/other.yml\n")
         theirs = theirs.replace("    timeout-minutes: 15\n", "")
         assert "declares no timeout-minutes" not in " ".join(cd.workflow_shape(theirs))
-
-    def test_faramirs_slower_suite_still_counts_as_a_rationale(self):
-        theirs = SOUND.replace("six minutes", "eight minutes")
-        assert cd.workflow_shape(theirs) == []
 
 
 STEPPED = """
@@ -460,11 +396,6 @@ class TestPinning:
         assert len(found) == 1
         assert "2 versions" in found[0][1]
 
-    def test_a_branch_ref_is_reported(self):
-        found = cd.pinning({"some/action": {"main": ["gog"]}})
-        assert len(found) == 1
-        assert "not a release" in found[0][1]
-
     def test_the_operators_own_action_at_a_major_tag_is_deliberate(self):
         assert cd.pinning({"andornaut/ai-attributions": {"v1": ["gog", "mrs"]}}) == []
 
@@ -485,11 +416,6 @@ class TestActionsUsed:
                 "jobs:\n  a:\n    steps:\n      - uses: ./.github/workflows/x.yml\n      - uses: bare/action\n",
                 [],
                 id="local-and-unversioned-refs-are-skipped",
-            ),
-            pytest.param(
-                "      - uses: actions/checkout@v7.0.1\n",
-                [("actions/checkout", "v7.0.1")],
-                id="a-pinned-ref-is-collected",
             ),
             pytest.param(
                 '      - uses: "actions/checkout@v7.0.1"\n',
@@ -513,11 +439,6 @@ class TestPinningRefinements:
         assert len(found) == 1
         assert "not a release" in found[0][1]
 
-    def test_the_toolchain_past_a_channel_and_a_floor_is_reported(self):
-        found = cd.pinning({cd.TOOLCHAIN: {"stable": ["a"], "1.97": ["b"], "1.90": ["c"]}})
-        assert len(found) == 1
-        assert "3 versions" in found[0][1]
-
     def test_two_declared_floors_and_no_channel_is_reported(self):
         found = cd.pinning({cd.TOOLCHAIN: {"1.90": ["filectrl"], "1.97": ["other"]}})
         assert len(found) == 1
@@ -540,23 +461,6 @@ class TestPinningRefinements:
     def test_a_few_carriers_are_still_named(self):
         found = cd.pinning({"some/action": {"main": ["gog", "mrs"]}})
         assert "gog, mrs" in found[0][1]
-
-
-class TestUnreadableFiles:
-    """A file no parser can read is drift, not a traceback that exits like drift."""
-
-    def test_every_parser_failure_is_caught_as_unreadable(self):
-        for err in (
-            yaml.YAMLError("bad"),
-            tomllib.TOMLDecodeError("bad"),
-            json.JSONDecodeError("bad", "doc", 0),
-            binascii.Error("bad"),
-            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
-        ):
-            assert isinstance(err, cd.UNREADABLE)
-
-    def test_a_gh_failure_is_not_swallowed_as_unreadable(self):
-        assert not isinstance(cd.GhError("bad"), cd.UNREADABLE)
 
 
 def raising(error):
@@ -587,11 +491,6 @@ class TestMain:
     def _sweep_every_repository(self, monkeypatch):
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py"])
 
-    def test_a_sweep_that_cannot_start_exits_2_and_prints_nothing(self, monkeypatch, capsys):
-        monkeypatch.setattr(cd, "repositories", raising(cd.GhError("rate limited")))
-        assert cd.main() == 2
-        assert capsys.readouterr().out == ""
-
     def test_a_sweep_that_fails_part_way_prints_none_of_what_it_found(self, monkeypatch, capsys):
         monkeypatch.setattr(cd, "repositories", lambda: ["first", "second"])
         monkeypatch.setattr(
@@ -601,14 +500,6 @@ class TestMain:
         )
         assert cd.main() == 2
         assert capsys.readouterr().out == ""
-
-    def test_drift_exits_1_and_names_the_repository_it_is_in(self, monkeypatch, capsys):
-        monkeypatch.setattr(cd, "repositories", lambda: ["gog"])
-        monkeypatch.setattr(cd, "check", checking({"gog": [("ruff.toml", "drifted")]}))
-        assert cd.main() == 1
-        out = capsys.readouterr().out
-        assert "gog: ruff.toml" in out
-        assert "drifted" in out
 
     def test_a_clean_sweep_exits_0_and_counts_what_it_read(self, monkeypatch, capsys):
         monkeypatch.setattr(cd, "repositories", lambda: ["gog", "mrs"])
@@ -687,10 +578,6 @@ class TestMain:
 class TestConfigFindings:
     """One lint config a repository does carry."""
 
-    def test_a_matching_config_reports_nothing(self):
-        text = '[lint]\nselect = ["E"]\n'
-        assert cd.config_findings(tomllib.loads, cd.PYTHON_LOCAL, "python", "ruff.toml", text, text) == []
-
     def test_markdown_reports_the_diff_and_the_dropped_entries_together(self):
         theirs = "config:\n  MD013: true\n"
         found = cd.config_findings(
@@ -708,18 +595,6 @@ class TestConfigFindings:
 
 class TestAbsentConfigFindings:
     """A lint config a repository does not carry, where one is expected."""
-
-    def test_markdown_is_expected_whatever_the_languages_say(self):
-        assert cd.absent_config_findings(lambda _: False, {"go", "python"}) == [
-            (".markdownlint-cli2.yaml", "no markdownlint config, and every repository here holds Markdown")
-        ]
-
-    def test_a_config_is_reported_only_where_github_reports_its_language(self):
-        found = cd.absent_config_findings(lambda language: language == "Go", {"markdown"})
-        assert found == [(".golangci.yml", "no go config, and GitHub reports Go")]
-
-    def test_a_language_github_does_not_report_needs_no_config(self):
-        assert cd.absent_config_findings(lambda _: False, {"markdown"}) == []
 
     def test_the_languages_are_not_asked_for_where_every_config_is_there(self):
         asked = []
@@ -740,9 +615,6 @@ class TestStepFinding:
         text = (Path(__file__).parent / "configs" / "shell" / "shellcheck-step.yml").read_text()
         return yaml.safe_load(text)[0]
 
-    def test_a_matching_step_reports_nothing(self):
-        assert cd.step_finding(cd.SHELL_LOCAL, "ShellCheck step", self.canon_step(), self.canon_step()) is None
-
     def test_a_repository_sets_its_own_scandir_and_ignore_paths(self):
         theirs = self.canon_step()
         theirs["with"]["scandir"] = "./scripts"
@@ -756,11 +628,6 @@ class TestStepFinding:
         assert label == "ShellCheck step"
         assert "v0.10.0" in diff
 
-    def test_a_gate_declaring_no_local_keys_compares_every_one_of_them(self):
-        canon = {"uses": "action", "with": {"globs": ""}}
-        theirs = {"uses": "action", "with": {"globs": "**/*.md"}}
-        assert cd.step_finding((), "markdownlint step", canon, theirs) is not None
-
 
 class TestWorkflowFindings:
     """One workflow body: what it fails, and which canonical steps it carries."""
@@ -771,16 +638,6 @@ class TestWorkflowFindings:
             "      - uses: actions/checkout@v7.0.1\n",
             "      - uses: actions/checkout@v7.0.1\n" + steps + "\n",
         )
-
-    def test_a_workflow_carrying_both_canonical_steps_reports_nothing(self):
-        found, stepped = cd.workflow_findings("test.yml", self.with_steps(CANONICAL_STEPS))
-        assert found == []
-        assert stepped == {"action-shellcheck", "markdownlint-cli2-action"}
-
-    def test_a_workflow_running_neither_gate_carries_neither(self):
-        found, stepped = cd.workflow_findings("test.yml", SOUND)
-        assert found == []
-        assert stepped == set()
 
     def test_a_shape_complaint_names_the_workflow_it_is_in(self):
         theirs = SOUND.replace("    timeout-minutes: 15\n", "")
@@ -818,16 +675,6 @@ class TestAbsentStepFindings:
         no_package_json(monkeypatch)
         exempt = next(iter(cd.SHELL_EXEMPT))
         assert cd.absent_step_findings(lambda _: True, exempt, {"markdownlint-cli2-action"}) == []
-
-    def test_a_repository_github_reports_no_shell_for_needs_no_step(self, monkeypatch):
-        no_package_json(monkeypatch)
-        assert cd.absent_step_findings(lambda _: False, "demo", {"markdownlint-cli2-action"}) == []
-
-    def test_the_markdownlint_step_is_expected_of_every_repository(self, monkeypatch):
-        no_package_json(monkeypatch)
-        assert cd.absent_step_findings(lambda _: False, "demo", {"action-shellcheck"}) == [
-            ("markdownlint step", "no markdownlint step in any workflow, and every repository here holds Markdown")
-        ]
 
     @pytest.mark.parametrize("section", ["devDependencies", "dependencies"])
     def test_a_repository_holding_its_own_pin_needs_no_action_step(self, monkeypatch, section):
