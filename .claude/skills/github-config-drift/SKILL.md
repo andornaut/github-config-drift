@@ -1,6 +1,6 @@
 ---
 name: github-config-drift
-description: Audit active, non-fork GitHub repositories checked out under ~/src across all owners. Use for repository configuration drift, settings, rulesets, CI/CD, Dependabot coverage, and releases.
+description: Audit active, non-fork GitHub repositories from andornaut and biniambekele under ~/src. Use for repository configuration drift, settings, rulesets, CI/CD, Dependabot coverage, and releases.
 context: fork
 agent: general-purpose
 ---
@@ -43,18 +43,18 @@ asserting current state is not.
 
 ## Scope
 
-Use the same repository list for every audit layer. It includes GitHub
-origins across owners, deduplicated by repository and verified by GitHub as
-active and non-fork. Use the qualified `OWNER/REPO` identifiers in the output
-for all GitHub lookups.
+By default, discover GitHub checkouts under `~/src` whose `origin` owner is `andornaut` or `biniambekele`. Stop at each checkout root and deduplicate by GitHub `origin`. Use GitHub's archive and fork status to include only non-archived, non-fork repositories. Report any repository whose status cannot be verified. Use an explicitly requested scope in place of the default. Respect repository ownership restrictions and write permissions for changes.
+
+Use the same repository list for every audit layer. Use the qualified
+`OWNER/REPO` identifiers in the output for all GitHub lookups.
 
 ```bash
 python3 check-drift.py --list-repos
 ```
 
 Pass the same `--source-dir DIR` to both commands if the user names a different
-source directory. Use `--all-remote` for both only when the user requests
-the full `@andornaut` inventory, including repositories without a local checkout.
+source directory. Hosted CI passes `--all-remote` to use the public inventory
+of both owners, including repositories without a local checkout.
 
 ## Gather
 
@@ -400,6 +400,8 @@ The `dotfiles` repo is not under the projects directory: it is the gog-managed c
 at `~/.local/share/gog/andornaut/`.
 
 ## Verify
+
+Report skipped repositories and incomplete lookups separately from successful results. For pushed changes, verify CI against the exact commit.
 
 Do not report a settings change as done without reading it back, and do not report a
 committed workflow change as done without checking the run it triggered. When a run
