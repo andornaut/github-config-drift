@@ -107,10 +107,10 @@ RUST_VERSION = re.compile(r"^\d+\.\d+(\.\d+)?$")
 SHELL_EXEMPT = {
     # tests/lint.sh runs ShellCheck itself. It renders Jinja templates to a
     # temporary copy before checking them, which the action cannot do.
-    "ansible-ctrl",
+    "andornaut/ansible-ctrl",
     # The only shell here is under fixtures/, which the suite feeds to the
     # program under test rather than running.
-    "filectrl",
+    "andornaut/filectrl",
 }
 
 
@@ -180,7 +180,7 @@ def gh(*args, allow_missing=False):
 
 
 def repositories():
-    """Every repository owned here that is neither archived nor a fork.
+    """Every @andornaut repository that is neither archived nor a fork.
 
     The public listing rather than the authenticated one: a workflow's
     GITHUB_TOKEN is not a user, so `user/repos` returns nothing for it. These
@@ -191,7 +191,7 @@ def repositories():
         "users/andornaut/repos?per_page=100&type=owner",
         "--paginate",
         "--jq",
-        ".[] | select(.archived==false and .fork==false) | .name",
+        ".[] | select(.archived==false and .fork==false) | .full_name",
     )
     names = sorted(out.split())
     # An empty listing is not an estate with nothing in it: this repository is
@@ -229,10 +229,10 @@ def checkout_origin(git_dir):
 
 
 def source_repositories(source_dir):
-    """Find owned GitHub origins in checkouts under a source directory."""
+    """Find GitHub origins in checkouts under a source directory."""
     pattern = re.compile(
         r"(?:(?:https?://|ssh://git@|git://)github\.com/|git@github\.com:)"
-        r"andornaut/([a-z0-9_.-]+?)(?:\.git)?/?",
+        r"([a-z0-9-]+/[a-z0-9_.-]+?)(?:\.git)?/?",
         re.IGNORECASE | re.ASCII,
     )
 
@@ -256,9 +256,35 @@ def source_repositories(source_dir):
     return names
 
 
+def active_repositories(origins):
+    """Use GitHub metadata to filter archived repositories and forks."""
+    active = {}
+    for origin in sorted(origins):
+        try:
+            metadata = json.loads(gh("api", f"repos/{origin}"))
+        except json.JSONDecodeError as error:
+            raise GhError(f"invalid GitHub repository metadata for {origin}") from error
+        if (
+            not isinstance(metadata, dict)
+            or not isinstance(metadata.get("full_name"), str)
+            or not isinstance(metadata.get("archived"), bool)
+            or not isinstance(metadata.get("fork"), bool)
+        ):
+            raise GhError(f"incomplete GitHub repository metadata for {origin}")
+        if not metadata["archived"] and not metadata["fork"]:
+            name = metadata["full_name"]
+            active[name.lower()] = name
+    return sorted(active.values(), key=str.lower)
+
+
+def qualified_repo(name):
+    """Allow bare names as shorthand for repositories owned by @andornaut."""
+    return name if "/" in name else f"andornaut/{name}"
+
+
 def fetch(repo, path):
     """A repository's file at its default branch, or None when it has none."""
-    return gh("api", f"repos/andornaut/{repo}/contents/{path}", "--jq", ".content", allow_missing=True)
+    return gh("api", f"repos/{repo}/contents/{path}", "--jq", ".content", allow_missing=True)
 
 
 def decode(content):
@@ -649,7 +675,7 @@ def holds_language(repo, language):
     space, and gh ends its output with a newline that would otherwise ride along
     on the last name and stop it matching.
     """
-    out = gh("api", f"repos/andornaut/{repo}/languages", "--jq", "keys[]")
+    out = gh("api", f"repos/{repo}/languages", "--jq", "keys[]")
     return language in out.splitlines()
 
 
@@ -661,7 +687,7 @@ def workflow_names(repo):
     """
     out = gh(
         "api",
-        f"repos/andornaut/{repo}/contents/.github/workflows",
+        f"repos/{repo}/contents/.github/workflows",
         "--jq",
         ".[].name",
         allow_missing=True,
@@ -975,7 +1001,7 @@ def absent_step_findings(holds, repo, stepped, container_stepped=(), container_s
     found = []
     if (
         "action-shellcheck" not in set(stepped) | set(container_stepped)
-        and repo not in SHELL_EXEMPT
+        and repo.lower() not in SHELL_EXEMPT
         and (container_shell or holds("Shell"))
     ):
         found.append(("ShellCheck step", "no ShellCheck step in any workflow, and the repository holds shell"))
@@ -1089,7 +1115,7 @@ def check(repo, uses=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group()
-    scope.add_argument("--repo", help="check one GitHub repository by name")
+    scope.add_argument("--repo", type=qualified_repo, help="check one repo (OWNER/NAME or bare @andornaut name)")
     scope.add_argument(
         "--source-dir",
         type=Path,
@@ -1097,10 +1123,11 @@ def main():
         metavar="DIR",
         help="find local checkouts under DIR (default: ~/src)",
     )
-    scope.add_argument("--all-remote", action="store_true", help="check every active, non-fork repo on GitHub")
+    scope.add_argument("--all-remote", action="store_true", help="check all active, non-fork @andornaut repositories")
     parser.add_argument("--list-repos", action="store_true", help="print the selected names and exit")
     parser.add_argument(
         "--exclude",
+        type=qualified_repo,
         action="append",
         default=[],
         metavar="REPO",
@@ -1121,11 +1148,12 @@ def main():
             # to look at it.
             names = [args.repo]
         else:
-            excluded = set(args.exclude)
-            names = [name for name in repositories() if name not in excluded]
-            if not args.all_remote:
-                local_names = source_repositories(args.source_dir)
-                names = [name for name in names if name.lower() in local_names]
+            excluded = {name.lower() for name in args.exclude}
+            if args.all_remote:
+                names = repositories()
+            else:
+                names = active_repositories(source_repositories(args.source_dir) - excluded)
+            names = [name for name in names if name.lower() not in excluded]
             if not names:
                 raise GhError("no active repositories match the selected scope")
             # On stderr rather than dropped quietly: the count printed at the end

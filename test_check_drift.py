@@ -501,20 +501,21 @@ def source_checkout(directory, origin=None):
 
 
 class TestSourceScope:
-    def test_default_lists_only_active_owned_checkouts_and_linked_worktrees(self, monkeypatch, tmp_path, capsys):
+    def test_default_lists_active_checkouts_across_owners_and_linked_worktrees(self, monkeypatch, tmp_path, capsys):
         source = tmp_path / "src"
-        source_checkout(source / "deep" / "renamed", "git@github.com:Andornaut/GOG.git")
-        source_checkout(source / "duplicate", "https://github.com/andornaut/gog")
-        source_checkout(source / "archived", "https://github.com/andornaut/archived.git")
-        source_checkout(source / "other", "https://github.com/someone-else/other.git")
-        source_checkout(source / "foreign-host", "https://example.invalid/andornaut/foreign-host.git")
+        source_checkout(source / "deep" / "renamed", "git@github.com:Owner-One/PROJECT.git")
+        source_checkout(source / "duplicate", "https://github.com/owner-one/project")
+        source_checkout(source / "archived", "https://github.com/owner-one/archived.git")
+        source_checkout(source / "other", "https://github.com/owner-two/Project.git")
+        source_checkout(source / "fork", "https://github.com/owner-two/fork.git")
+        source_checkout(source / "foreign-host", "https://example.invalid/owner-one/foreign-host.git")
         source_checkout(source / "no-origin")
-        source_checkout(source / "duplicate" / "nested", "https://github.com/andornaut/nested.git")
+        source_checkout(source / "duplicate" / "nested", "https://github.com/owner-one/nested.git")
         outside = tmp_path / "outside"
-        source_checkout(outside, "https://github.com/andornaut/outside.git")
+        source_checkout(outside, "https://github.com/owner-one/outside.git")
         (source / "directory-link").symlink_to(outside, target_is_directory=True)
         original = tmp_path / "original"
-        source_checkout(original, "ssh://git@github.com/andornaut/mrs.git")
+        source_checkout(original, "ssh://git@github.com/owner-one/worktree.git")
         source_git(
             original,
             "-c",
@@ -530,23 +531,47 @@ class TestSourceScope:
 
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--list-repos"])
-        monkeypatch.setattr(
-            cd, "repositories", lambda: ["foreign-host", "gog", "mrs", "nested", "other", "outside", "remote-only"]
-        )
+        metadata = {
+            "owner-one/archived": ("owner-one/archived", True, False),
+            "owner-one/project": ("owner-one/project", False, False),
+            "owner-one/worktree": ("owner-one/worktree", False, False),
+            "owner-two/fork": ("owner-two/fork", False, True),
+            "owner-two/project": ("owner-two/Project", False, False),
+        }
+        seen = []
+
+        def gh(command, endpoint):
+            assert command == "api"
+            slug = endpoint.removeprefix("repos/")
+            seen.append(slug)
+            name, archived, fork = metadata[slug]
+            return json.dumps({"full_name": name, "archived": archived, "fork": fork})
+
+        monkeypatch.setattr(cd, "gh", gh)
         monkeypatch.setattr(cd, "check", raising(AssertionError("listing must not fetch repository findings")))
 
         assert cd.main() == 0
-        assert capsys.readouterr().out.splitlines() == ["gog", "mrs"]
+        assert capsys.readouterr().out.splitlines() == ["owner-one/project", "owner-one/worktree", "owner-two/Project"]
+        assert sorted(seen) == sorted(metadata)
 
     def test_explicit_source_honors_exclude_and_refuses_empty_sweep(self, monkeypatch, tmp_path, capsys):
         source_checkout(tmp_path / "gog", "https://github.com/andornaut/gog")
-        monkeypatch.setattr(cd, "repositories", lambda: ["gog", "remote-only"])
+        source_checkout(tmp_path / "other", "https://github.com/another-owner/gog")
+
+        def gh(command, endpoint):
+            return json.dumps({"full_name": endpoint.removeprefix("repos/"), "archived": False, "fork": False})
+
+        monkeypatch.setattr(cd, "gh", gh)
         args = ["check-drift.py", "--source-dir", str(tmp_path), "--list-repos"]
         monkeypatch.setattr(cd.sys, "argv", args)
         assert cd.main() == 0
-        assert capsys.readouterr().out == "gog\n"
+        assert capsys.readouterr().out == "andornaut/gog\nanother-owner/gog\n"
 
         args.extend(["--exclude", "gog"])
+        assert cd.main() == 0
+        assert capsys.readouterr().out == "another-owner/gog\n"
+
+        args.extend(["--exclude", "Another-Owner/GOG"])
         assert cd.main() == 2
         assert capsys.readouterr().out == ""
 
@@ -555,7 +580,7 @@ class TestSourceScope:
         broken = tmp_path / "broken"
         broken.mkdir()
         (broken / ".git").write_text("gitdir: missing\n")
-        monkeypatch.setattr(cd, "repositories", lambda: ["gog"])
+        monkeypatch.setattr(cd, "gh", raising(AssertionError("broken discovery must prevent repository API calls")))
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--source-dir", str(tmp_path), "--list-repos"])
 
         assert cd.main() == 2
@@ -563,13 +588,37 @@ class TestSourceScope:
         assert captured.out == ""
         assert "broken" in captured.err
 
+    def test_an_unavailable_origin_prevents_a_partial_listing(self, monkeypatch, tmp_path, capsys):
+        source_checkout(tmp_path / "project", "https://github.com/owner-one/project")
+        source_checkout(tmp_path / "missing", "https://github.com/owner-two/missing")
+
+        def gh(command, endpoint):
+            if endpoint == "repos/owner-two/missing":
+                raise cd.GhError("HTTP 404 for owner-two/missing")
+            return json.dumps({"full_name": "owner-one/project", "archived": False, "fork": False})
+
+        monkeypatch.setattr(cd, "gh", gh)
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--source-dir", str(tmp_path), "--list-repos"])
+
+        assert cd.main() == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "owner-two/missing" in captured.err
+
     def test_all_remote_listing_bypasses_source_discovery(self, monkeypatch, capsys):
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote", "--list-repos"])
         monkeypatch.setattr(cd, "source_repositories", raising(AssertionError("hosted mode must not scan locally")))
-        monkeypatch.setattr(cd, "repositories", lambda: ["gog", "mrs"])
+
+        def gh(command, endpoint, *args):
+            assert command == "api"
+            assert "users/andornaut/repos" in endpoint
+            assert ".full_name" in args[-1]
+            return "andornaut/project\nandornaut/tool\n"
+
+        monkeypatch.setattr(cd, "gh", gh)
 
         assert cd.main() == 0
-        assert capsys.readouterr().out == "gog\nmrs\n"
+        assert capsys.readouterr().out == "andornaut/project\nandornaut/tool\n"
 
 
 class TestMain:
@@ -623,7 +672,7 @@ class TestMain:
 
     def test_an_excluded_repository_is_left_out_of_the_sweep_and_named_on_stderr(self, monkeypatch, capsys):
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote", "--exclude", "andornaut"])
-        monkeypatch.setattr(cd, "repositories", lambda: ["andornaut", "gog"])
+        monkeypatch.setattr(cd, "repositories", lambda: ["andornaut/andornaut", "andornaut/gog"])
         seen = []
 
         def check(repo, uses=None):
@@ -632,10 +681,10 @@ class TestMain:
 
         monkeypatch.setattr(cd, "check", check)
         assert cd.main() == 1
-        assert seen == ["gog"]
+        assert seen == ["andornaut/gog"]
         captured = capsys.readouterr()
-        assert "excluded: andornaut" in captured.err
-        assert "andornaut" not in captured.out
+        assert "excluded: andornaut/andornaut" in captured.err
+        assert "andornaut/andornaut" not in captured.out
 
     def test_a_repository_named_outright_is_read_though_it_is_excluded(self, monkeypatch):
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--repo", "andornaut", "--exclude", "andornaut"])
@@ -647,10 +696,11 @@ class TestMain:
 
         monkeypatch.setattr(cd, "check", check)
         assert cd.main() == 0
-        assert seen == ["andornaut"]
+        assert seen == ["andornaut/andornaut"]
 
-    def test_one_repository_is_checked_without_asking_for_the_listing_or_the_tally(self, monkeypatch):
-        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--repo", "gog"])
+    @pytest.mark.parametrize(("name", "expected"), [("gog", "andornaut/gog"), ("Another/Gog", "Another/Gog")])
+    def test_one_repository_is_checked_without_asking_for_the_listing_or_the_tally(self, monkeypatch, name, expected):
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--repo", name])
         monkeypatch.setattr(cd, "repositories", raising(AssertionError("the listing must not be asked for")))
         seen = []
 
@@ -660,7 +710,21 @@ class TestMain:
 
         monkeypatch.setattr(cd, "check", check)
         assert cd.main() == 0
-        assert seen == [("gog", None)]
+        assert seen == [(expected, None)]
+
+
+def test_repository_reads_use_the_qualified_owner_and_name(monkeypatch):
+    run = run_returning(StubResult(0, "body"), StubResult(0, "Shell\n"), StubResult(0, "ci.yml\n"))
+    monkeypatch.setattr(cd.subprocess, "run", run)
+
+    assert cd.fetch("other/project", "README.md") == "body"
+    assert cd.holds_language("other/project", "Shell")
+    assert cd.workflow_names("other/project") == ["ci.yml"]
+    assert [args[2] for args in run.calls] == [
+        "repos/other/project/contents/README.md",
+        "repos/other/project/languages",
+        "repos/other/project/contents/.github/workflows",
+    ]
 
 
 class TestConfigFindings:
@@ -763,6 +827,9 @@ class TestAbsentStepFindings:
         no_package_json(monkeypatch)
         exempt = next(iter(cd.SHELL_EXEMPT))
         assert cd.absent_step_findings(lambda _: True, exempt, {"markdownlint-cli2-action"}) == []
+        foreign = f"other/{exempt.rsplit('/', 1)[-1]}"
+        found = cd.absent_step_findings(lambda _: True, foreign, {"markdownlint-cli2-action"})
+        assert [label for label, _ in found] == ["ShellCheck step"]
 
     @pytest.mark.parametrize("section", ["devDependencies", "dependencies"])
     def test_a_repository_holding_its_own_pin_needs_no_action_step(self, monkeypatch, section):
