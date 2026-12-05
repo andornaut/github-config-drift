@@ -1,11 +1,11 @@
 ---
-name: repo-consistency
+name: github-config-drift
 description: Audit @andornaut's GitHub repositories for consistency and correctness across repo settings, rulesets, CI/CD workflows and releases. Invoke when asked to review repos for consistency, check CI/CD across repositories, find configuration drift, or verify that global patterns hold. Reports deviations so each can be confirmed as deliberate or repaired.
 context: fork
 agent: general-purpose
 ---
 
-# Repository consistency audit
+# GitHub Config Drift
 
 Establishes the shared configuration and reports deviations across repositories.
 For version mismatches, update canon and all copies to the newer supported release
