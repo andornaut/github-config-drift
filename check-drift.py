@@ -31,6 +31,7 @@ from pathlib import Path
 import yaml
 
 CANON = Path(__file__).parent / "configs"
+OWNERS = ("andornaut", "biniambekele")
 
 # Where a copy is meant to differ. Everything else is compared.
 GO_LOCAL = (
@@ -180,27 +181,24 @@ def gh(*args, allow_missing=False):
 
 
 def repositories():
-    """Every @andornaut repository that is neither archived nor a fork.
+    """Every public repository of either owner that is neither archived nor a fork.
 
     The public listing rather than the authenticated one: a workflow's
-    GITHUB_TOKEN is not a user, so `user/repos` returns nothing for it. These
-    repositories are all public, and the two endpoints return the same set.
+    GITHUB_TOKEN is not a user, so `user/repos` returns nothing for it.
     """
-    out = gh(
-        "api",
-        "users/andornaut/repos?per_page=100&type=owner",
-        "--paginate",
-        "--jq",
-        ".[] | select(.archived==false and .fork==false) | .full_name",
-    )
-    names = sorted(out.split())
-    # An empty listing is not an estate with nothing in it: this repository is
-    # itself one of the results, so zero means the query answered without
-    # finding them. Reporting "no drift" over an empty list is the one outcome
-    # that looks like a clean sweep and covers nothing at all.
-    if not names:
-        raise GhError("the repository listing came back empty")
-    return names
+    names = []
+    for owner in OWNERS:
+        owned = gh(
+            "api",
+            f"users/{owner}/repos?per_page=100&type=owner",
+            "--paginate",
+            "--jq",
+            ".[] | select(.archived==false and .fork==false) | .full_name",
+        ).split()
+        if not owned:
+            raise GhError(f"the repository listing for @{owner} came back empty")
+        names.extend(owned)
+    return sorted(names, key=str.lower)
 
 
 def checkout_origin(git_dir):
@@ -229,7 +227,7 @@ def checkout_origin(git_dir):
 
 
 def source_repositories(source_dir):
-    """Find GitHub origins in checkouts under a source directory."""
+    """Find GitHub origins of the audited owners under a source directory."""
     pattern = re.compile(
         r"(?:(?:https?://|ssh://git@|git://)github\.com/|git@github\.com:)"
         r"([a-z0-9-]+/[a-z0-9_.-]+?)(?:\.git)?/?",
@@ -250,14 +248,16 @@ def source_repositories(source_dir):
             subdirs.clear()
             git_dir = directory / ".git"
             if not git_dir.is_symlink() and (match := pattern.fullmatch(checkout_origin(git_dir))):
-                names.add(match[1].lower())
+                name = match[1].lower()
+                if name.partition("/")[0] in OWNERS:
+                    names.add(name)
     except (OSError, RuntimeError) as error:
         raise GhError(f"cannot scan source directory {source_dir}: {error}") from error
     return names
 
 
 def active_repositories(origins):
-    """Use GitHub metadata to filter archived repositories and forks."""
+    """Use GitHub metadata to filter archives, forks and outside transfers."""
     active = {}
     for origin in sorted(origins):
         try:
@@ -271,9 +271,10 @@ def active_repositories(origins):
             or not isinstance(metadata.get("fork"), bool)
         ):
             raise GhError(f"incomplete GitHub repository metadata for {origin}")
-        if not metadata["archived"] and not metadata["fork"]:
-            name = metadata["full_name"]
-            active[name.lower()] = name
+        name = metadata["full_name"]
+        key = name.lower()
+        if not metadata["archived"] and not metadata["fork"] and key.partition("/")[0] in OWNERS:
+            active[key] = name
     return sorted(active.values(), key=str.lower)
 
 
@@ -1121,9 +1122,13 @@ def main():
         type=Path,
         default=Path("~/src"),
         metavar="DIR",
-        help="find local checkouts under DIR (default: ~/src)",
+        help="find @andornaut and @biniambekele checkouts under DIR (default: ~/src)",
     )
-    scope.add_argument("--all-remote", action="store_true", help="check all active, non-fork @andornaut repositories")
+    scope.add_argument(
+        "--all-remote",
+        action="store_true",
+        help="check all public, active, non-fork @andornaut and @biniambekele repositories",
+    )
     parser.add_argument("--list-repos", action="store_true", help="print the selected names and exit")
     parser.add_argument(
         "--exclude",
