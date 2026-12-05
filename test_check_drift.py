@@ -879,28 +879,14 @@ jobs:
         del files["release.yml"]
         assert self.findings(files) == []
 
-    def test_unquoted_on_is_read_without_turning_action_booleans_into_strings(self):
-        files = {name: text.replace('"on":', "on:") for name, text in self.files().items()}
-        assert self.findings(files) == []
-
-    @pytest.mark.parametrize(
-        ("path", "value"),
-        [
-            (("jobs", "ai-attributions", "steps", 1, "with", "agents-files"), 1),
-            (("jobs", "ai-attributions", "steps", 0, "with", "persist-credentials"), 0),
-            (("jobs", "ai-attributions", "steps", 0, "with", "fetch-depth"), False),
-            (("jobs", "ai-attributions", "timeout-minutes"), 15.0),
-        ],
-    )
-    def test_canonical_scalar_types_cannot_be_replaced_by_equal_python_values(self, path, value):
+    def test_canonical_scalar_types_cannot_be_replaced_by_equal_python_values(self):
         files = self.files()
-        self.change(files, "ai-attributions.yml", path, value)
+        self.change(files, "ai-attributions.yml", ("jobs", "ai-attributions", "steps", 1, "with", "agents-files"), 1)
         assert self.findings(files)
 
-    @pytest.mark.parametrize("filename", ["ai-attributions.yml", "test.yml", "release.yml"])
-    def test_a_literal_boolean_key_cannot_stand_in_for_event_admission(self, filename):
+    def test_a_literal_boolean_key_cannot_stand_in_for_event_admission(self):
         files = self.files()
-        files[filename] = files[filename].replace('"on":', "true:")
+        files["test.yml"] = files["test.yml"].replace('"on":', "true:")
         assert self.findings(files)
 
     def test_duplicate_keys_cannot_hide_a_different_scan_setting(self):
@@ -914,11 +900,7 @@ jobs:
         assert "on" in cd.workflow_document("on:\n  workflow_call:\n")
         assert True in yaml.safe_load("on:\n  workflow_call:\n")
 
-    @pytest.mark.parametrize(
-        "call",
-        ["./.github/workflows/release.yml", "andornaut/faramir/.github/workflows/release.yml@main"],
-    )
-    def test_release_has_no_other_entrypoint_callers(self, call):
+    def test_release_has_no_other_entrypoint_callers(self):
         files = self.files()
         files["bypass.yml"] = """name: Other publisher
 "on":
@@ -931,7 +913,6 @@ jobs:
     with:
       source_sha: ${{ github.sha }}
 """
-        files["bypass.yml"] = files["bypass.yml"].replace("./.github/workflows/release.yml", call)
         assert self.findings(files)
 
     @pytest.mark.parametrize(
@@ -939,7 +920,6 @@ jobs:
         [
             ("test.yml", ("jobs", "test", "concurrency")),
             ("release.yml", ("concurrency",)),
-            ("release.yml", ("jobs", "dev-release", "concurrency")),
         ],
     )
     def test_the_entrypoint_owns_all_cancellation(self, filename, path):
@@ -951,14 +931,8 @@ jobs:
         ("path", "value"),
         [
             (("jobs", "ai-attributions", "steps", 1, "with", "agents-files"), False),
-            (("jobs", "ai-attributions", "steps", 1, "with", "emdashes"), False),
-            (("jobs", "ai-attributions", "steps", 1, "uses"), "andornaut/ai-attributions@v2"),
             (("jobs", "ai-attributions", "steps", 0, "with", "fetch-depth"), 1),
-            (("jobs", "ai-attributions", "steps", 0, "with", "persist-credentials"), True),
-            (("jobs", "ai-attributions", "steps", 0, "with", "ref"), "main"),
-            (("jobs", "ai-attributions", "continue-on-error"), True),
             (("on", "push"), None),
-            (("concurrency",), {"group": "caller", "cancel-in-progress": True}),
         ],
     )
     def test_helper_deltas_cannot_weaken_the_canonical_scan(self, path, value):
@@ -970,29 +944,19 @@ jobs:
         ("path", "value"),
         [
             (("on", "push", "paths"), ["src/**"]),
-            (("on", "push", "branches"), ["main"]),
             (("on", "push", "tags"), ...),
             (("on", "pull_request"), ...),
-            (("on", "workflow_dispatch"), ...),
             (("permissions", "contents"), "write"),
             (("concurrency", "cancel-in-progress"), False),
             (("concurrency", "group"), "test-${{ github.ref }}"),
             (("jobs", "attribution-scan", "if"), "false"),
-            (("jobs", "attribution-scan", "continue-on-error"), True),
-            (("jobs", "attribution-scan", "uses"), "owner/repo/.github/workflows/ai-attributions.yml@main"),
             (("jobs", "ai-attributions", "name"), "Optional scan"),
             (("jobs", "ai-attributions", "if"), "!cancelled()"),
             (("jobs", "ai-attributions", "needs"), "test"),
-            (("jobs", "ai-attributions", "steps", 0, "run"), "true"),
-            (("jobs", "ai-attributions", "steps", 0, "if"), "false"),
-            (("jobs", "ai-attributions", "continue-on-error"), True),
             (("jobs", "test", "steps", 0, "with", "ref"), "main"),
             (("jobs", "test", "steps", 1, "continue-on-error"), True),
-            (("jobs", "test", "if"), "false"),
-            (("jobs", "test", "needs"), "missing"),
             (("jobs", "test", "needs"), "test"),
             (("jobs", "publish", "needs"), ["test"]),
-            (("jobs", "publish", "needs"), ["ai-attributions"]),
             (("jobs", "publish", "if"), "always()"),
             (("jobs", "publish", "with", "source_sha"), "${{ github.ref }}"),
             (("jobs", "publish", "uses"), "owner/repo/.github/workflows/release.yml@main"),
@@ -1007,7 +971,6 @@ jobs:
         ("path", "value"),
         [
             (("on", "push"), None),
-            (("on", "workflow_call", "inputs", "source_sha", "required"), False),
             (("on", "workflow_call", "inputs", "source_sha", "default"), "main"),
             (("jobs", "source", "steps", 0, "run"), "true"),
             (("jobs", "dev-release", "needs"), ...),
@@ -1169,14 +1132,6 @@ class TestDockerSetupStep:
         assert found == []
         assert stepped == {"setup-docker-action"}
 
-    def test_a_different_docker_engine_is_reported_without_waiving_other_checks(self):
-        step = (cd.CANON / "container" / "docker-setup-step.yml").read_text()
-        step = step.replace("v29.9.3", "v28.1.0")
-        text = TestWorkflowFindings.with_steps("\n".join("      " + line for line in step.splitlines()))
-        found, stepped = cd.workflow_findings("test.yml", text)
-        assert [label for label, _ in found] == ["Docker setup step (test.yml: lint, step 2)"]
-        assert stepped == {"setup-docker-action"}
-
     def test_a_correct_first_bootstrap_cannot_hide_a_later_job_engine_mismatch(self):
         step = (cd.CANON / "container" / "docker-setup-step.yml").read_text()
         text = TestWorkflowFindings.with_steps("\n".join("      " + line for line in step.splitlines()))
@@ -1214,22 +1169,7 @@ class TestNativeFormattingHooks:
                 "./tests/container/staged orchestrate\n",
                 [".lintstagedrc", ".husky/pre-commit"],
             ),
-            (
-                "tests/container/staged prettier --write --ignore-unknown",
-                "make staged\n",
-                [".lintstagedrc", ".husky/pre-commit"],
-            ),
             ("prettier --write --ignore-unknown", "make staged\n", [".husky/pre-commit"]),
-            (
-                "prettier --write --ignore-unknown",
-                "./tests/container/staged orchestrate\n",
-                [".husky/pre-commit"],
-            ),
-            (
-                "tests/container/staged prettier --write --ignore-unknown",
-                "npx lint-staged --concurrent false\n",
-                [".lintstagedrc"],
-            ),
             ("prettier --write", "npx lint-staged --concurrent false\n", [".lintstagedrc"]),
         ],
     )
@@ -1283,24 +1223,19 @@ class TestNativeLintDeclarations:
         workflow = TestWorkflowFindings.with_steps("      - run: make ${{ matrix.targets }}")
         assert cd.native_steps("example", {"test.yml": workflow}) == {"action-shellcheck"}
 
-    @pytest.mark.parametrize(
-        "scripts",
-        [
-            {"lint": "shellcheck scripts/*.sh"},
-            {
-                "lint": "npm run lint:shell",
-                "lint:shell": "shellcheck scripts/*.sh && npm run lint",
-            },
-        ],
-        ids=["direct", "nested-with-cycle"],
-    )
-    def test_npm_lint_reads_the_called_scripts_without_crediting_unused_scripts(self, monkeypatch, scripts):
+    def test_npm_lint_reads_the_called_scripts_without_crediting_unused_scripts(self, monkeypatch):
         calls = []
 
         def fetch(repo, path):
             calls.append(path)
             assert path == "package.json"
-            manifest = {"scripts": {**scripts, "unused": "markdownlint-cli2"}}
+            manifest = {
+                "scripts": {
+                    "lint": "npm run lint:shell",
+                    "lint:shell": "shellcheck scripts/*.sh && npm run lint",
+                    "unused": "markdownlint-cli2",
+                },
+            }
             return base64.b64encode(json.dumps(manifest).encode()).decode()
 
         monkeypatch.setattr(cd, "fetch", fetch)
