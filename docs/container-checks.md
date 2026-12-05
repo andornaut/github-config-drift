@@ -38,7 +38,8 @@ their Dockerfile.
 Checks run as nonroot UID `19001`, with temporary HOME and scratch storage, a
 read-only root filesystem, dropped capabilities and no privilege escalation.
 Defaults are four CPUs, 4 GiB memory, bounded processes and `nofile=256:256`.
-Project resource settings may adjust memory and scratch sizes. Dependency setup
+Set `CHECK_CPUS` on runners with fewer than four CPUs. Project resource settings
+may also adjust memory and scratch sizes. Dependency setup
 may explicitly enable bridge networking; other invocations default to no network.
 
 Projects write ordinary build outputs. The shared helper also permits an explicit

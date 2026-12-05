@@ -132,8 +132,12 @@ esac
     return env, log
 
 
-def test_native_argv_and_isolation_are_preserved(project, docker):
+@pytest.mark.parametrize("cpu_limit", [None, "2"], ids=["default", "two-cpu-runner"])
+def test_native_argv_and_isolation_are_preserved(project, docker, cpu_limit):
     env, log = docker
+    env.pop("CHECK_CPUS", None)
+    if cpu_limit is not None:
+        env["CHECK_CPUS"] = cpu_limit
     payload = "$(touch /scratch/must-not-run)"
     result = shell(
         env,
@@ -150,13 +154,13 @@ def test_native_argv_and_isolation_are_preserved(project, docker):
         b"19001:19001",
         b"nofile=256:256",
         b"512",
-        b"4",
         b"4g",
         b"none",
         b"HOME=/tmp",
         payload.encode(),
     ]:
         assert item in arguments
+    assert arguments[arguments.index(b"--cpus") + 1] == (cpu_limit or "4").encode()
     assert any(b"target=/source,readonly" in item for item in arguments)
     assert not any(b"target=/outputs" in item for item in arguments)
 
