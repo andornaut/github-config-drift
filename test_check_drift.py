@@ -6,6 +6,7 @@ import base64
 # Import the module by path: its name is not a Python identifier
 import importlib.util
 import json
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -484,12 +485,99 @@ def checking(answers):
     return check
 
 
+def source_git(directory, *args):
+    subprocess.run(  # noqa: S603 Git commands operate only on test fixtures.
+        ["/usr/bin/git", "-C", str(directory), *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+def source_checkout(directory, origin=None):
+    directory.mkdir(parents=True)
+    source_git(directory, "init", "--quiet")
+    if origin is not None:
+        source_git(directory, "remote", "add", "origin", origin)
+
+
+class TestSourceScope:
+    def test_default_lists_only_active_owned_checkouts_and_linked_worktrees(self, monkeypatch, tmp_path, capsys):
+        source = tmp_path / "src"
+        source_checkout(source / "deep" / "renamed", "git@github.com:Andornaut/GOG.git")
+        source_checkout(source / "duplicate", "https://github.com/andornaut/gog")
+        source_checkout(source / "archived", "https://github.com/andornaut/archived.git")
+        source_checkout(source / "other", "https://github.com/someone-else/other.git")
+        source_checkout(source / "foreign-host", "https://example.invalid/andornaut/foreign-host.git")
+        source_checkout(source / "no-origin")
+        source_checkout(source / "duplicate" / "nested", "https://github.com/andornaut/nested.git")
+        outside = tmp_path / "outside"
+        source_checkout(outside, "https://github.com/andornaut/outside.git")
+        (source / "directory-link").symlink_to(outside, target_is_directory=True)
+        original = tmp_path / "original"
+        source_checkout(original, "ssh://git@github.com/andornaut/mrs.git")
+        source_git(
+            original,
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Initial",
+        )
+        source_git(original, "worktree", "add", "--detach", str(source / "worktree"))
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--list-repos"])
+        monkeypatch.setattr(
+            cd, "repositories", lambda: ["foreign-host", "gog", "mrs", "nested", "other", "outside", "remote-only"]
+        )
+        monkeypatch.setattr(cd, "check", raising(AssertionError("listing must not fetch repository findings")))
+
+        assert cd.main() == 0
+        assert capsys.readouterr().out.splitlines() == ["gog", "mrs"]
+
+    def test_explicit_source_honors_exclude_and_refuses_empty_sweep(self, monkeypatch, tmp_path, capsys):
+        source_checkout(tmp_path / "gog", "https://github.com/andornaut/gog")
+        monkeypatch.setattr(cd, "repositories", lambda: ["gog", "remote-only"])
+        args = ["check-drift.py", "--source-dir", str(tmp_path), "--list-repos"]
+        monkeypatch.setattr(cd.sys, "argv", args)
+        assert cd.main() == 0
+        assert capsys.readouterr().out == "gog\n"
+
+        args.extend(["--exclude", "gog"])
+        assert cd.main() == 2
+        assert capsys.readouterr().out == ""
+
+    def test_a_broken_checkout_aborts_before_printing_a_partial_listing(self, monkeypatch, tmp_path, capsys):
+        source_checkout(tmp_path / "gog", "https://github.com/andornaut/gog")
+        broken = tmp_path / "broken"
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: missing\n")
+        monkeypatch.setattr(cd, "repositories", lambda: ["gog"])
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--source-dir", str(tmp_path), "--list-repos"])
+
+        assert cd.main() == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "broken" in captured.err
+
+    def test_all_remote_listing_bypasses_source_discovery(self, monkeypatch, capsys):
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote", "--list-repos"])
+        monkeypatch.setattr(cd, "source_repositories", raising(AssertionError("hosted mode must not scan locally")))
+        monkeypatch.setattr(cd, "repositories", lambda: ["gog", "mrs"])
+
+        assert cd.main() == 0
+        assert capsys.readouterr().out == "gog\nmrs\n"
+
+
 class TestMain:
     """The exit code is the whole answer: 2 says the sweep did not finish, 1 says it found drift."""
 
     @pytest.fixture(autouse=True)
     def _sweep_every_repository(self, monkeypatch):
-        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py"])
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote"])
 
     def test_a_sweep_that_fails_part_way_prints_none_of_what_it_found(self, monkeypatch, capsys):
         monkeypatch.setattr(cd, "repositories", lambda: ["first", "second"])
@@ -534,7 +622,7 @@ class TestMain:
         assert "not a release" in out
 
     def test_an_excluded_repository_is_left_out_of_the_sweep_and_named_on_stderr(self, monkeypatch, capsys):
-        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--exclude", "andornaut"])
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote", "--exclude", "andornaut"])
         monkeypatch.setattr(cd, "repositories", lambda: ["andornaut", "gog"])
         seen = []
 

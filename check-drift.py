@@ -203,6 +203,59 @@ def repositories():
     return names
 
 
+def checkout_origin(git_dir):
+    """Return the first configured fetch URL without consulting includes or rewriting it."""
+    result = subprocess.run(  # noqa: S603
+        [  # noqa: S607
+            "git",
+            f"--git-dir={git_dir}",
+            "config",
+            "--local",
+            "--no-includes",
+            "--null",
+            "--get-all",
+            "remote.origin.url",
+        ],
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        check=False,
+    )
+    if result.returncode == 1 and not result.stderr:
+        return ""
+    if result.returncode:
+        raise GhError(f"cannot read the Git origin for {git_dir.parent}")
+    return result.stdout.partition("\0")[0]
+
+
+def source_repositories(source_dir):
+    """Find owned GitHub origins in checkouts under a source directory."""
+    pattern = re.compile(
+        r"(?:(?:https?://|ssh://git@|git://)github\.com/|git@github\.com:)"
+        r"andornaut/([a-z0-9_.-]+?)(?:\.git)?/?",
+        re.IGNORECASE | re.ASCII,
+    )
+
+    def raise_walk_error(error):
+        raise error
+
+    names = set()
+    try:
+        root = source_dir.expanduser()
+        if root.is_symlink():
+            raise GhError(f"the source directory is a symbolic link: {root}")
+        for directory, subdirs, files in root.walk(on_error=raise_walk_error):
+            if ".git" not in subdirs and ".git" not in files:
+                continue
+            subdirs.clear()
+            git_dir = directory / ".git"
+            if not git_dir.is_symlink() and (match := pattern.fullmatch(checkout_origin(git_dir))):
+                names.add(match[1].lower())
+    except (OSError, RuntimeError) as error:
+        raise GhError(f"cannot scan source directory {source_dir}: {error}") from error
+    return names
+
+
 def fetch(repo, path):
     """A repository's file at its default branch, or None when it has none."""
     return gh("api", f"repos/andornaut/{repo}/contents/{path}", "--jq", ".content", allow_missing=True)
@@ -1035,13 +1088,23 @@ def check(repo, uses=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", help="check one repository rather than all of them")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--repo", help="check one GitHub repository by name")
+    scope.add_argument(
+        "--source-dir",
+        type=Path,
+        default=Path("~/src"),
+        metavar="DIR",
+        help="find local checkouts under DIR (default: ~/src)",
+    )
+    scope.add_argument("--all-remote", action="store_true", help="check every active, non-fork repo on GitHub")
+    parser.add_argument("--list-repos", action="store_true", help="print the selected names and exit")
     parser.add_argument(
         "--exclude",
         action="append",
         default=[],
         metavar="REPO",
-        help="drop a repository from the listing, repeatable. --repo names one outright and is not filtered",
+        help="drop a repository from the sweep, repeatable. --repo names one outright and is not filtered",
     )
     args = parser.parse_args()
 
@@ -1060,11 +1123,19 @@ def main():
         else:
             excluded = set(args.exclude)
             names = [name for name in repositories() if name not in excluded]
+            if not args.all_remote:
+                local_names = source_repositories(args.source_dir)
+                names = [name for name in names if name.lower() in local_names]
+            if not names:
+                raise GhError("no active repositories match the selected scope")
             # On stderr rather than dropped quietly: the count printed at the end
             # says how many repositories were read, and a reader who cannot see
             # what was left out reads it as the whole estate.
             for name in sorted(excluded):
                 print(f"excluded: {name}", file=sys.stderr)
+        if args.list_repos:
+            print("\n".join(names))
+            return 0
         # The action tally only says something across the estate: one repository
         # cannot show that another follows the same action at a different version,
         # so --repo collects nothing and reports nothing.
