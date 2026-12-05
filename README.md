@@ -13,9 +13,9 @@ than pretending it cannot happen.
 
 ## What it covers
 
-`check-drift.py` discovers checkouts under `~/src` by default. It uses their
-GitHub origins to select repositories owned by `andornaut` and checks GitHub
-for archive and fork status. It reads the selected repositories' published files
+`check-drift.py` discovers checkouts under `~/src` by default. It deduplicates
+their GitHub origins across owners and uses GitHub to exclude archived
+repositories and forks. It reads the selected repositories' published files
 through `gh api` and compares them with [`configs/`](./configs).
 
 Use `--source-dir DIR` for a different checkout root. The scheduled workflow
@@ -23,8 +23,9 @@ uses `--all-remote` to sweep all active, non-fork repositories owned by
 `andornaut`. It uses the public owner listing, which is available to the
 workflow's `GITHUB_TOKEN`.
 
-`--exclude` drops a repository from that listing. A repository named with `--repo`
-is read whatever the exclusions say.
+`--list-repos` prints the selected names as `OWNER/REPO`. Use that form with
+`--exclude` or `--repo`. A bare name is shorthand for a repository owned by
+`andornaut`. A repository named with `--repo` is read regardless of the exclusions.
 
 ## Reconciling
 
@@ -127,8 +128,8 @@ checkouts determine scope, and the comparison uses GitHub's published files.
 ```bash
 python3 check-drift.py                     # audit eligible checkouts under ~/src
 python3 check-drift.py --list-repos        # print the names selected for the audit
-python3 check-drift.py --exclude andornaut # omit a repository, repeatable
-python3 check-drift.py --repo gog          # one named repository
+python3 check-drift.py --exclude andornaut/gog # omit a repository, repeatable
+python3 check-drift.py --repo andornaut/gog    # one named repository
 python3 check-drift.py --all-remote        # audit the full GitHub owner inventory
 ```
 

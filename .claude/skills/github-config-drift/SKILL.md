@@ -1,6 +1,6 @@
 ---
 name: github-config-drift
-description: Audit @andornaut's GitHub repositories for consistency and correctness across repo settings, rulesets, CI/CD workflows and releases. Invoke when asked to review repos for consistency, check CI/CD across repositories, find configuration drift, or verify that global patterns hold. Reports deviations so each can be confirmed as deliberate or repaired.
+description: Audit active, non-fork GitHub repositories checked out under ~/src across all owners. Use for repository configuration drift, settings, rulesets, CI/CD, Dependabot coverage, and releases.
 context: fork
 agent: general-purpose
 ---
@@ -43,17 +43,18 @@ asserting current state is not.
 
 ## Scope
 
-Use the same repository list for every audit layer. It includes repositories
-owned by the operator, checked out under the source directory, and classified
-by GitHub as active and non-fork.
+Use the same repository list for every audit layer. It includes GitHub
+origins across owners, deduplicated by repository and verified by GitHub as
+active and non-fork. Use the qualified `OWNER/REPO` identifiers in the output
+for all GitHub lookups.
 
 ```bash
 python3 check-drift.py --list-repos
 ```
 
 Pass the same `--source-dir DIR` to both commands if the user names a different
-source directory. Use `--all-remote` for both only when the user requests the
-full GitHub inventory, including repositories without a local checkout.
+source directory. Use `--all-remote` for both only when the user requests
+the full `@andornaut` inventory, including repositories without a local checkout.
 
 ## Gather
 
@@ -330,6 +331,10 @@ Copied-and-drifted comments outlive the behavior they described, and a wrong com
 about what a check rejects is a correctness defect.
 
 ## Fix vs ask
+
+Discovery grants read-only audit scope. Apply fixes only within the user's
+authorized write scope and follow the repository's existing ownership rules.
+Report upstream configuration differences as comparisons with the local canon.
 
 **Fix without asking** for supported version reconciliation toward the newer
 release, including the corresponding canonical copy. Also fix changes that match
