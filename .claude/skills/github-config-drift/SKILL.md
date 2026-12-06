@@ -1,6 +1,6 @@
 ---
 name: github-config-drift
-description: Audit active, non-fork GitHub repositories from andornaut and biniambekele under ~/src. Use for repository configuration drift, settings, rulesets, CI/CD, Dependabot coverage, and releases.
+description: Audit and fix routine drift in active, non-fork GitHub repositories from andornaut and biniambekele under ~/src. Use for repository configuration drift, settings, rulesets, CI/CD, Dependabot coverage, and releases.
 context: fork
 agent: general-purpose
 ---
@@ -10,7 +10,7 @@ agent: general-purpose
 Establishes the shared configuration and reports deviations across repositories.
 For version mismatches, update canon and all copies to the newer supported release
 after checking compatibility, even when the majority still uses the older release.
-Review non-version deviations before deciding whether to repair them.
+Apply and verify routine fixes during the audit. See [Fix vs ask](#fix-vs-ask).
 
 Run `python3 check-drift.py` in this repository first. It discovers eligible
 checkouts under `~/src` and compares their published files. It checks the shared
@@ -332,24 +332,21 @@ about what a check rejects is a correctness defect.
 
 ## Fix vs ask
 
-Discovery grants read-only audit scope. Apply fixes only within the user's
-authorized write scope and follow the repository's existing ownership rules.
-Report upstream configuration differences as comparisons with the local canon.
+Run this skill as an audit and repair pass by default. Keep an explicitly
+read-only review read-only. Apply fixes only where the operator has authorized
+writes and the repository's ownership rules allow them. Report other
+repositories' differences as comparisons with the local canon.
 
-**Fix without asking** for supported version reconciliation toward the newer
-release, including the corresponding canonical copy. Also fix changes that match
-an existing majority and have no behavioral effect: correcting a factually wrong
-comment, tightening an unused token default, restoring canonical wording.
+**Fix without asking** when an established convention determines the repair and
+it preserves project behavior. Align supported action versions, correct factual
+comments, restore canonical lint configuration, and add missing Dependabot
+coverage for existing workflows and manifests on the standard schedule. A
+successful audit should apply and verify these fixes before reporting results.
 
-**Ask** when the change alters enforcement beyond version reconciliation:
-adding required status checks, enabling scan flags, renaming a repo. Present the
-peer groups that already exist so the choice is "match this group" rather than an
-open design question.
-
-This skill runs in a subagent, which cannot prompt the operator. Apply the
-fix-without-asking pile, then end the report with the ask pile: one entry per
-decision, with the peer groups and a recommended option first, so the caller can
-put each one to the operator as a prompt.
+**Ask** about changes to enforcement, security settings, runtime floors, or
+dependency compatibility that requires a policy choice. Include the existing
+peer configurations and the recommended option. When running in a subagent,
+return those decisions to the caller for prompting.
 
 Land a deviant file as close to the canonical version as its comparison allows.
 `eslint.config.base.mjs`, `.husky/pre-commit` and the attributions workflow are compared
