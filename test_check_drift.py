@@ -433,6 +433,19 @@ class TestPinningRefinements:
     def test_a_commit_pin_is_the_strictest_pin_not_a_loose_one(self):
         assert cd.pinning({"actions/checkout": {"a" * 40: ["gog"]}}) == []
 
+    def test_a_release_and_its_commit_are_one_version(self, monkeypatch):
+        sha = "a" * 40
+        run = run_returning(StubResult(stdout=sha + "\n"))
+        monkeypatch.setattr(cd.subprocess, "run", run)
+        versions = {"v7.0.1": ["gog"], sha: ["delivery-kit"]}
+        assert cd.pinning({"owner/action/subpath": versions}) == []
+        assert run.calls == [["gh", "api", "repos/owner/action/commits/v7.0.1", "--jq", ".sha"]]
+
+    def test_a_release_and_another_commit_are_still_drift(self, monkeypatch):
+        monkeypatch.setattr(cd.subprocess, "run", run_returning(StubResult(stdout="a" * 40)))
+        versions = {"v7.0.1": ["gog"], "b" * 40: ["delivery-kit"]}
+        assert "2 versions" in cd.pinning({"owner/action": versions})[0][1]
+
     def test_the_toolchain_at_a_branch_is_still_reported(self):
         found = cd.pinning({cd.TOOLCHAIN: {"master": ["filectrl"]}})
         assert len(found) == 1
@@ -1311,6 +1324,18 @@ class TestCheck:
 
 
 class TestDockerSetupStep:
+    def test_an_equivalent_sha_pin_matches_the_canonical_step(self, monkeypatch):
+        sha = "a" * 40
+        run = run_returning(StubResult(stdout=sha))
+        monkeypatch.setattr(cd.subprocess, "run", run)
+        step = (cd.CANON / "container" / "docker-setup-step.yml").read_text().replace("v5.7.0", sha)
+        text = "permissions: {}\n# A fifteen minute job has hung rather than run slowly.\njobs:\n"
+        text += "  test:\n    timeout-minutes: 15\n    runs-on: ubuntu-latest\n    steps:\n"
+        text += "\n".join("      " + line for line in step.splitlines()) + "\n"
+        found, _ = cd.workflow_findings("test.yml", text, cd.action_release_commit)
+        assert found == []
+        assert run.calls == [["gh", "api", "repos/docker/setup-docker-action/commits/v5.7.0", "--jq", ".sha"]]
+
     def test_a_present_docker_setup_step_matches_its_engine_pin(self):
         step = (cd.CANON / "container" / "docker-setup-step.yml").read_text()
         text = TestWorkflowFindings.with_steps("\n".join("      " + line for line in step.splitlines()))

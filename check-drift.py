@@ -784,6 +784,30 @@ def carriers(repos):
     return ", ".join(unique)
 
 
+def action_release_commit(action, version):
+    """Resolve a release tag in the upstream action repository."""
+    repo = "/".join(action.split("/", 2)[:2])
+    answer = gh("api", f"repos/{repo}/commits/{version}", "--jq", ".sha", allow_missing=True)
+    if answer is None:
+        return None
+    sha = answer.strip()
+    if not COMMIT_REF.fullmatch(sha):
+        raise GhError(f"invalid GitHub commit for {repo}@{version}")
+    return sha
+
+
+def action_version_count(action, versions):
+    """Resolve release tags only when comparing them with immutable pins."""
+    if not any(COMMIT_REF.fullmatch(version) for version in versions):
+        return len(versions)
+    resolved = set(versions)
+    for version in versions:
+        if RELEASE_REF.fullmatch(version) and (sha := action_release_commit(action, version)):
+            resolved.remove(version)
+            resolved.add(sha)
+    return len(resolved)
+
+
 def pinning(uses):
     """Actions followed at a loose ref, or at more than one version across repositories.
 
@@ -809,9 +833,10 @@ def pinning(uses):
                 spread = "; ".join(f"{v} in {carriers(versions[v])}" for v in sorted(versions))
                 found.append((action, f"followed at {len(versions)} versions across repositories: {spread}"))
             continue
-        if len(versions) > 1:
+        count = action_version_count(action, versions)
+        if count > 1:
             spread = "; ".join(f"{v} in {carriers(versions[v])}" for v in sorted(versions))
-            found.append((action, f"followed at {len(versions)} versions across repositories: {spread}"))
+            found.append((action, f"followed at {count} versions across repositories: {spread}"))
     return found
 
 
@@ -850,7 +875,7 @@ def absent_config_findings(holds, present):
     return found
 
 
-def step_finding(drop, label, canon_step, theirs):
+def step_finding(drop, label, canon_step, theirs, resolve_release=None):
     """A diff of one workflow step against canon, or None where they agree.
 
     `drop` names the `with:` keys a repository sets itself, removed from both
@@ -859,6 +884,16 @@ def step_finding(drop, label, canon_step, theirs):
     for key in drop:
         (canon_step.get("with") or {}).pop(key, None)
         (theirs.get("with") or {}).pop(key, None)
+    canon_action, _, tag = str(canon_step.get("uses", "")).rpartition("@")
+    their_action, _, sha = str(theirs.get("uses", "")).rpartition("@")
+    if (
+        resolve_release is not None
+        and canon_action == their_action
+        and RELEASE_REF.fullmatch(tag)
+        and COMMIT_REF.fullmatch(sha)
+        and resolve_release(canon_action, tag) == sha
+    ):
+        theirs["uses"] = canon_step["uses"]
     if canon_step == theirs:
         return None
     return (label, diff_trees(canon_step, theirs))
@@ -936,7 +971,7 @@ def native_steps(repo, workflows):
     return carried
 
 
-def workflow_findings(name, text):
+def workflow_findings(name, text, resolve_release=None):
     """Every finding in one workflow body, and which canonical steps it carries.
 
     The steps carried are returned rather than their absence reported here: a
@@ -957,7 +992,9 @@ def workflow_findings(name, text):
                     compared = dict(step)
                     if compared.get("if") == "runner.os == 'Linux'":
                         compared.pop("if")
-                    finding = step_finding(drop, f"{label} ({name}: {job_id}, step {index})", canon_step, compared)
+                    finding = step_finding(
+                        drop, f"{label} ({name}: {job_id}, step {index})", canon_step, compared, resolve_release
+                    )
                     if finding:
                         found.append(finding)
             continue
@@ -966,7 +1003,7 @@ def workflow_findings(name, text):
             continue
         stepped.add(action)
         canon_step = yaml.safe_load(CANON.joinpath(*canon_path).read_text())[0]
-        finding = step_finding(drop, f"{label} ({name})", canon_step, theirs)
+        finding = step_finding(drop, f"{label} ({name})", canon_step, theirs, resolve_release)
         if finding:
             found.append(finding)
     return found, stepped
@@ -1097,7 +1134,7 @@ def check(repo, uses=None):
             continue
         text = decode(content)
         workflows[name] = text
-        rows, carried = workflow_findings(name, text)
+        rows, carried = workflow_findings(name, text, action_release_commit)
         found += rows
         stepped |= carried
         if uses is not None:
