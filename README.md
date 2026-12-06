@@ -46,6 +46,10 @@ Where the copies are meant to differ, they differ in named places:
 
 The sweep skips those and compares the rest.
 
+A repository that carries `tests/container/stock` uses the canonical stock
+container helper. Game Kit retains its own helper for the browser check's
+file-descriptor requirement and the project's memory ceiling.
+
 ## Workflow shape
 
 Beside the file comparison, each workflow is read for the properties every one of

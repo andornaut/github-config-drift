@@ -1110,6 +1110,17 @@ def check(repo, uses=None):
     native = native_steps(repo, workflows)
     found += absent_step_findings(holds, repo, stepped, native)
 
+    # Game Kit's browser checks need a higher file-descriptor limit and enforce
+    # a project memory ceiling. Its helper carries those documented differences.
+    if repo.lower() != "andornaut/game-kit":
+        path = "tests/container/stock"
+        content = fetch(repo, path)
+        if content is not None:
+            canon_text = (CANON / "container" / "stock").read_text()
+            diff = compare_bytes(canon_text, decode(content))
+            if diff:
+                found.append((path, diff))
+
     return found
 
 

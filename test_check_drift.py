@@ -1231,7 +1231,26 @@ class TestCheck:
             # Asked for a third time, and answered from the cache in gh(): the
             # markdownlint step is excused where a repository pins the tool.
             "package.json",
+            "tests/container/stock",
         ]
+
+    @pytest.mark.parametrize(
+        ("repo", "canonical", "drift"),
+        [
+            ("andornaut/demo", True, False),
+            ("andornaut/demo", False, True),
+            ("andornaut/game-kit", False, False),
+        ],
+    )
+    def test_stock_helper_matches_canon_except_for_game_kit(self, monkeypatch, repo, canonical, drift):
+        path = "tests/container/stock"
+        canon = (cd.CANON / "container" / "stock").read_text()
+        text = canon if canonical else canon.replace('--cpus "${CHECK_CPUS:-4}"', "--cpus 4")
+        found, _ = self.run(monkeypatch, {path: text}, repo=repo)
+        differences = [diff for label, diff in found if label == path]
+        assert bool(differences) is drift
+        if drift:
+            assert "--cpus 4" in differences[0]
 
     def test_a_repository_matching_canon_reports_nothing_and_tallies_its_actions(self, monkeypatch):
         canon = Path(__file__).parent / "configs"
@@ -1326,7 +1345,7 @@ class TestNativeFormattingHooks:
         assert ".lintstagedrc" in calls
         assert ".husky/pre-commit" in calls
         assert "Makefile" not in calls
-        assert not any(path.startswith("tests/container/") for path in calls)
+        assert [path for path in calls if path.startswith("tests/container/")] == ["tests/container/stock"]
 
     @pytest.mark.parametrize(
         ("formatter", "hook", "labels"),
