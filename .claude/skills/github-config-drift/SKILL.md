@@ -7,7 +7,6 @@ agent: general-purpose
 
 # GitHub Config Drift
 
-Establishes the shared configuration and reports deviations across repositories.
 For version mismatches, update canon and all copies to the newer supported release
 after checking compatibility, even when the majority still uses the older release.
 Apply and verify routine fixes during the audit. See [Fix vs ask](#fix-vs-ask).
