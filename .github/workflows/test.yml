@@ -87,7 +87,7 @@ jobs:
           source tests/container/stock
           stock_begin "$PWD"
           python_image="python:$(cat .python-version)"
-          markdown_image=node:24.23.0
+          markdown_image=node:24.24.0
           shellcheck_image=koalaman/shellcheck:v0.11.0
           STOCK_NETWORK=bridge stock_run "${python_image}" -- sh -ec '
           for script in tests/container/stock tests/container/check-stock; do
