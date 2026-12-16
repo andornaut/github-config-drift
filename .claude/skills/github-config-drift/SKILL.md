@@ -55,6 +55,10 @@ Pass the same `--source-dir DIR` to both commands if the user names a different
 source directory. Hosted CI passes `--all-remote` to use the public inventory
 of both owners, including repositories without a local checkout.
 
+In branch inventories, allow and preserve the exact branch
+`coordination-kit-work` in projects that use Coordination Kit work sharing.
+Coordination Kit synchronizes shared work records on that branch.
+
 ## Gather
 
 Run these concurrently, one output file per repo, then analyze offline. Re-reading
