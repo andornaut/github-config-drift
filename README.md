@@ -152,9 +152,9 @@ isolation, image choice and ownership. Native commands run directly on the host;
 CI uses native commands in a suitable prebuilt image, or Make when a custom image
 is required.
 
-Checks require Make, Bash, Git, GNU coreutils/findutils and Docker 29.9.3. Checks run
-in pinned stock images with a read-only public source view. Each frozen dependency
-graph is installed once for its checks.
+Checks require Make, Bash, Git, GNU coreutils/findutils and Docker. CI uses Docker
+29.10.2. Checks run in pinned stock images with a read-only public source view.
+Each frozen dependency graph is installed once for its checks.
 
 ```bash
 make check

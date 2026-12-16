@@ -1346,7 +1346,7 @@ class TestDockerSetupStep:
     def test_a_correct_first_bootstrap_cannot_hide_a_later_job_engine_mismatch(self):
         step = (cd.CANON / "container" / "docker-setup-step.yml").read_text()
         text = TestWorkflowFindings.with_steps("\n".join("      " + line for line in step.splitlines()))
-        later = step.replace("v29.9.3", "v28.1.0")
+        later = step.replace(yaml.safe_load(step)[0]["with"]["version"], "v28.1.0")
         text += "\n  release:\n    timeout-minutes: 15\n    runs-on: ubuntu-latest\n    steps:\n"
         text += "\n".join("      " + line for line in later.splitlines()) + "\n"
         found, _ = cd.workflow_findings("test.yml", text)
