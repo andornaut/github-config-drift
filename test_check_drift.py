@@ -1252,13 +1252,13 @@ class TestCheck:
         [
             ("andornaut/demo", True, False),
             ("andornaut/demo", False, True),
-            ("andornaut/game-kit", False, False),
+            ("andornaut/game-kit", False, True),
         ],
     )
-    def test_stock_helper_matches_canon_except_for_game_kit(self, monkeypatch, repo, canonical, drift):
+    def test_stock_helper_matches_canon_in_every_repository(self, monkeypatch, repo, canonical, drift):
         path = "tests/container/stock"
         canon = (cd.CANON / "container" / "stock").read_text()
-        text = canon if canonical else canon.replace('--cpus "${CHECK_CPUS:-4}"', "--cpus 4")
+        text = canon if canonical else canon.replace('--cpus "${cpus}"', "--cpus 4")
         found, _ = self.run(monkeypatch, {path: text}, repo=repo)
         differences = [diff for label, diff in found if label == path]
         assert bool(differences) is drift

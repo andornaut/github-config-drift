@@ -48,8 +48,9 @@ Where the copies are meant to differ, they differ in named places:
 The sweep skips those and compares the rest.
 
 A repository that carries `tests/container/stock` uses the canonical stock
-container helper. Game Kit retains its own helper for the browser check's
-file-descriptor requirement and the project's memory ceiling.
+container helper byte for byte. A repository that needs different limits sets
+`CHECK_MEMORY`, `CHECK_CPUS`, `CHECK_NOFILE` or `CHECK_TIMEOUT_SECONDS` rather
+than editing its copy.
 
 ## Workflow shape
 

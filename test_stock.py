@@ -154,13 +154,14 @@ def test_native_argv_and_isolation_are_preserved(project, docker, cpu_limit):
         b"19001:19001",
         b"nofile=256:256",
         b"512",
-        b"4g",
         b"none",
         b"HOME=/tmp",
         payload.encode(),
     ]:
         assert item in arguments
     assert arguments[arguments.index(b"--cpus") + 1] == (cpu_limit or "4").encode()
+    # The default 4g, in the bytes the helper passes after validating it.
+    assert arguments[arguments.index(b"--memory") + 1] == str(4 * 1024**3).encode()
     assert any(b"target=/source,readonly" in item for item in arguments)
     assert not any(b"target=/outputs" in item for item in arguments)
 
