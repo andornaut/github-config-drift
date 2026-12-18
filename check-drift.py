@@ -59,12 +59,12 @@ MARKDOWN_LOCAL = (("ignores",),)
 # names the whole tree, which is right for a repository that commits none of it.
 #
 # Each alternative is a set, and all of it has to be present: the second entry
-# is what excludes the subdirectories, so a copy naming only ".claude/*" would
+# is what excludes the subdirectories, so a copy naming only ".agents/*" would
 # leave every one of them being linted rather than just the skills.
 IGNORE_ALTERNATIVES = {
-    ".claude/**": (
-        {".claude/**"},
-        {".claude/*", ".claude/!(skills)/**"},
+    ".agents/**": (
+        {".agents/**"},
+        {".agents/*", ".agents/!(skills)/**"},
     ),
 }
 

@@ -59,13 +59,13 @@ class TestDroppedIgnores:
         ("entries", "expected"),
         [
             pytest.param(
-                ['".claude/*"', '".claude/!(skills)/**"'],
+                ['".agents/*"', '".agents/!(skills)/**"'],
                 [],
                 id="the-skills-pair-satisfies-it",
             ),
             pytest.param(
-                ['".claude/*"'],
-                [".claude/**"],
+                ['".agents/*"'],
+                [".agents/**"],
                 id="half-the-pair-does-not-satisfy-it",
             ),
         ],
@@ -76,7 +76,7 @@ class TestDroppedIgnores:
         A repository committing its skills wants them linted, so the pair is not
         drift. Half the pair is: it leaves every other subdirectory linted.
         """
-        canon = 'ignores:\n  - ".claude/**"\n'
+        canon = 'ignores:\n  - ".agents/**"\n'
         theirs = "ignores:\n" + "".join(f"  - {e}\n" for e in entries) if entries else "config: {}"
         assert cd.dropped_ignores(canon, theirs) == expected
 
