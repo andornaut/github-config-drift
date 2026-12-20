@@ -104,15 +104,20 @@ whether a config is expected would report the language missing. Only a 404 count
 as an answer here. Anything else is retried, and a call that still fails ends the
 run with exit 2 rather than letting it report on the repositories it did reach.
 
-A repository with a `package.json` is expected to carry a `.lintstagedrc`, and its
-prettier entry to be `*` with `--ignore-unknown`. Only that entry is compared. The
-hook and CI have to cover one set of files: a hand-written list of types is how the
-hook came to check less than `prettier --check .` does, missing the
-`.markdownlint-cli2.yaml` every repository carries. The same repository is expected
-to carry `.husky/pre-commit`: one line, `npx lint-staged --concurrent false`.
-It runs the entries serially because the prettier and eslint
-entries match the same scripts, and two tasks rewriting one file at once lose one
-of the fixes.
+### npm formatting hooks
+
+A root `package.json` normally requires both `.lintstagedrc` and `.husky/pre-commit`.
+Missing files are allowed when the manifest has only `private: true` and
+`devDependencies`, and the only development dependency is
+`@andornaut/coordination-kit` with a nonempty version string. That manifest
+installs a workspace tool. Present files are always checked.
+
+The checker compares only the Prettier entry in `.lintstagedrc`. The canonical
+`*` selector with `--ignore-unknown` covers the same files as `prettier --check .`.
+The canonical hook runs `npx lint-staged --concurrent false` so Prettier and
+ESLint cannot rewrite the same file concurrently.
+
+### Attribution workflows
 
 `.github/workflows/ai-attributions.yml` normally matches canon byte for byte.
 A call-only helper may instead retain its canonical scan job with an explicit

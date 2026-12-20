@@ -1217,6 +1217,42 @@ class TestCheck:
             monkeypatch.setattr(cd, name, value)
         return cd.check(repo, uses), calls
 
+    @pytest.mark.parametrize(
+        ("manifest", "expected"),
+        [
+            ({"private": True, "devDependencies": {"@andornaut/coordination-kit": "24.2.1"}}, False),
+            ({"private": False, "devDependencies": {"@andornaut/coordination-kit": "24.2.1"}}, True),
+            ({"private": True, "devDependencies": {"other-tool": "1.0.0"}}, True),
+            (
+                {"private": True, "devDependencies": {"@andornaut/coordination-kit": "24.2.1"}, "scripts": {}},
+                True,
+            ),
+            ({"private": True, "devDependencies": {"@andornaut/coordination-kit": ""}}, True),
+        ],
+    )
+    def test_only_the_private_coordination_kit_manifest_waives_missing_formatting_hooks(
+        self, monkeypatch, manifest, expected
+    ):
+        found, _ = self.run(monkeypatch, {"package.json": json.dumps(manifest)})
+        labels = {label for label, _ in found}
+        hooks = {".lintstagedrc", ".husky/pre-commit"}
+        assert labels & hooks == (hooks if expected else set())
+
+    def test_the_private_coordination_kit_manifest_keeps_present_formatting_hooks_checked(self, monkeypatch):
+        manifest = {"private": True, "devDependencies": {"@andornaut/coordination-kit": "24.2.1"}}
+        found, _ = self.run(
+            monkeypatch,
+            {
+                "package.json": json.dumps(manifest),
+                ".lintstagedrc": json.dumps({"*": "prettier --write"}),
+                ".husky/pre-commit": "make staged\n",
+            },
+        )
+        assert {label for label, _ in found} >= {".lintstagedrc", ".husky/pre-commit"}
+
+    def test_unreadable_manifest_does_not_waive_formatting_hooks(self):
+        assert cd.expects_formatting_hooks(base64.b64encode(b"{").decode())
+
     def test_a_repository_with_none_of_it_is_asked_for_each_gate_in_turn(self, monkeypatch):
         found, calls = self.run(monkeypatch, {})
         assert found == [

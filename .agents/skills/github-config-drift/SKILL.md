@@ -22,6 +22,8 @@ costs no further calls: a job with no `timeout-minutes`, a file whose rationale
 comment is missing or names a cap the file no longer declares, a workflow with no
 top-level `permissions:`, and an action followed at a loose ref or at two versions
 across the estate. It reports absence as well as difference.
+See the [npm formatting hook rule](../../../README.md#npm-formatting-hooks) for
+the private Coordination Kit-only manifest exception.
 
 This audit covers what that script does not read: repository settings, rulesets,
 releases, and the parts of a workflow that are about how it is wired rather than

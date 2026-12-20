@@ -308,6 +308,25 @@ def strip(tree, paths):
     return tree
 
 
+def expects_formatting_hooks(content):
+    """Private manifests that only install Coordination Kit need no npm formatting hooks."""
+    if content is None:
+        return False
+    try:
+        manifest = json.loads(decode(content))
+    except ValueError:
+        return True
+    if not isinstance(manifest, dict) or manifest.keys() != {"private", "devDependencies"}:
+        return True
+    dependencies = manifest["devDependencies"]
+    if manifest["private"] is not True or not isinstance(dependencies, dict):
+        return True
+    if dependencies.keys() != {"@andornaut/coordination-kit"}:
+        return True
+    version = dependencies["@andornaut/coordination-kit"]
+    return not isinstance(version, str) or not version.strip()
+
+
 def prettier_entries(tree):
     """The lint-staged entries that run prettier, which every repository shares.
 
@@ -1107,7 +1126,7 @@ def check(repo, uses=None):
         theirs = prettier_entries(json.loads(decode(content)))
         if canon != theirs:
             found.append((".lintstagedrc", diff_trees(canon, theirs)))
-    elif fetch(repo, "package.json") is not None:
+    elif expects_formatting_hooks(fetch(repo, "package.json")):
         # Reported rather than skipped, on the reasoning the step checks share:
         # a repository that never added the hook reads exactly like one whose
         # hook matched.
@@ -1119,7 +1138,7 @@ def check(repo, uses=None):
         diff = compare_bytes(canon_text, decode(content))
         if diff:
             found.append((".husky/pre-commit", diff))
-    elif fetch(repo, "package.json") is not None:
+    elif expects_formatting_hooks(fetch(repo, "package.json")):
         found.append((".husky/pre-commit", "no commit hook, and the repository has a package.json"))
 
     # Keep this fetch in its existing position. A call-only helper is validated
