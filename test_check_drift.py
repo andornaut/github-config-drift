@@ -1328,13 +1328,13 @@ class TestDockerSetupStep:
         sha = "a" * 40
         run = run_returning(StubResult(stdout=sha))
         monkeypatch.setattr(cd.subprocess, "run", run)
-        step = (cd.CANON / "container" / "docker-setup-step.yml").read_text().replace("v5.7.0", sha)
+        step = (cd.CANON / "container" / "docker-setup-step.yml").read_text().replace("v5.8.0", sha)
         text = "permissions: {}\n# A fifteen minute job has hung rather than run slowly.\njobs:\n"
         text += "  test:\n    timeout-minutes: 15\n    runs-on: ubuntu-latest\n    steps:\n"
         text += "\n".join("      " + line for line in step.splitlines()) + "\n"
         found, _ = cd.workflow_findings("test.yml", text, cd.action_release_commit)
         assert found == []
-        assert run.calls == [["gh", "api", "repos/docker/setup-docker-action/commits/v5.7.0", "--jq", ".sha"]]
+        assert run.calls == [["gh", "api", "repos/docker/setup-docker-action/commits/v5.8.0", "--jq", ".sha"]]
 
     def test_a_present_docker_setup_step_matches_its_engine_pin(self):
         step = (cd.CANON / "container" / "docker-setup-step.yml").read_text()
