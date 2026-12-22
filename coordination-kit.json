@@ -1,0 +1,9 @@
+{
+  "apps": {
+    "github-config-drift": {
+      "path": ".",
+      "short": "gh-drift"
+    }
+  },
+  "schema": 2
+}
