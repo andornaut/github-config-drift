@@ -37,3 +37,8 @@ GEMINI.md
 
 # Local release archive output.
 /dist/
+
+# Coordination state, worker worktrees and installed tools.
+/.*-kit/
+/.worktrees/
+/node_modules/
