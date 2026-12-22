@@ -9,6 +9,12 @@ agent: general-purpose
 
 This skill holds no versions, counts or repository state: derive them on each run.
 
+## Modes
+
+- **Full run**, the default when the user names no mode: sweep, check, fix and verify.
+- **Audit**, when the user asks for a read-only run: sweep, check and report. Fix nothing unless
+  the user then asks.
+
 ## Sweep
 
 From this repository:
@@ -102,7 +108,7 @@ linter target version.
 
 ## Fix or ask
 
-Keep a read-only review read-only, and write only where authorized. Otherwise fix, without asking,
+In a full run, and in follow-up work, write only where authorized. Fix without asking
 what an established convention determines and preserves behavior: action versions, comments,
 canonical lint configuration, missing Dependabot entries. Ask about enforcement, security
 settings, runtime floors and compatibility policy, with the peer configurations and a
