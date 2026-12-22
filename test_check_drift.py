@@ -1221,6 +1221,10 @@ class TestCheck:
         ("manifest", "expected"),
         [
             ({"private": True, "devDependencies": {"@andornaut/coordination-kit": "24.2.1"}}, False),
+            (
+                {"name": "app", "private": True, "devDependencies": {"@andornaut/coordination-kit": "24.2.1"}},
+                False,
+            ),
             ({"private": False, "devDependencies": {"@andornaut/coordination-kit": "24.2.1"}}, True),
             ({"private": True, "devDependencies": {"other-tool": "1.0.0"}}, True),
             (

@@ -107,10 +107,10 @@ run with exit 2 rather than letting it report on the repositories it did reach.
 ### npm formatting hooks
 
 A root `package.json` normally requires both `.lintstagedrc` and `.husky/pre-commit`.
-Missing files are allowed when the manifest has only `private: true` and
-`devDependencies`, and the only development dependency is
+Missing files are allowed when the manifest has only `private: true`,
+`devDependencies` and an optional `name`, and the only development dependency is
 `@andornaut/coordination-kit` with a nonempty version string. That manifest
-installs a workspace tool. Present files are always checked.
+installs a coordination tool. Present files are always checked.
 
 The checker compares only the Prettier entry in `.lintstagedrc`. The canonical
 `*` selector with `--ignore-unknown` covers the same files as `prettier --check .`.

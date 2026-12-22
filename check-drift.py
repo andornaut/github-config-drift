@@ -316,7 +316,7 @@ def expects_formatting_hooks(content):
         manifest = json.loads(decode(content))
     except ValueError:
         return True
-    if not isinstance(manifest, dict) or manifest.keys() != {"private", "devDependencies"}:
+    if not isinstance(manifest, dict) or manifest.keys() - {"name"} != {"private", "devDependencies"}:
         return True
     dependencies = manifest["devDependencies"]
     if manifest["private"] is not True or not isinstance(dependencies, dict):
