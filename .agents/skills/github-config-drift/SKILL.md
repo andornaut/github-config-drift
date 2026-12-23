@@ -37,14 +37,14 @@ the default list, and report repositories whose status or data could not be read
 
 Fetch once to one file per repository and dimension, then analyze offline.
 
-| Dimension | Endpoint under `repos/{r}` |
-|---|---|
-| Settings, features, security | `.` |
-| Files and workflow bodies | `git/trees/{branch}?recursive=1`, `git/blobs/{sha}` |
-| Rulesets | `rulesets`, then `rulesets/{id}` (the list omits rules) |
-| Legacy branch protection | `branches/{branch}/protection` |
-| Runs | `actions/runs` with `--paginate` |
-| Tags and releases | `tags`, `releases/tags/{tag}` |
+| Dimension                    | Endpoint under `repos/{r}`                              |
+| ---------------------------- | ------------------------------------------------------- |
+| Settings, features, security | `.`                                                     |
+| Files and workflow bodies    | `git/trees/{branch}?recursive=1`, `git/blobs/{sha}`     |
+| Rulesets                     | `rulesets`, then `rulesets/{id}` (the list omits rules) |
+| Legacy branch protection     | `branches/{branch}/protection`                          |
+| Runs                         | `actions/runs` with `--paginate`                        |
+| Tags and releases            | `tags`, `releases/tags/{tag}`                           |
 
 A short or empty result is not a finding until the query is shown to have worked:
 

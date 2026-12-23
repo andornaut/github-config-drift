@@ -37,13 +37,13 @@ majority. Review non-version differences before deciding which side moves.
 
 Where the copies are meant to differ, they differ in named places:
 
-| Language | Per-repository, by design |
-| --- | --- |
-| Go | the `gci` import prefix, the `gosec` suppression list, exclusion rules a repository states are local |
-| Python | `per-file-ignores`, `extend-include`, `extend-exclude`, `builtins` where a sandbox injects names, and `target-version` where a repository states a floor |
+| Language   | Per-repository, by design                                                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Go         | the `gci` import prefix, the `gosec` suppression list, exclusion rules a repository states are local                                                                                                                |
+| Python     | `per-file-ignores`, `extend-include`, `extend-exclude`, `builtins` where a sandbox injects names, and `target-version` where a repository states a floor                                                            |
 | JavaScript | the eslint entries in `.lintstagedrc`, which name the script types a repository holds; `eslint.config.base.mjs` is byte-identical everywhere, and each repository's own `eslint.config.mjs` applies it to its paths |
-| Shell | `scandir` and `ignore_paths`, which name a repository's own vendored trees |
-| Markdown | `ignores`, where a repository adds its own test data to the shared entries. Additions only: an entry canon names and a copy does not is reported |
+| Shell      | `scandir` and `ignore_paths`, which name a repository's own vendored trees                                                                                                                                          |
+| Markdown   | `ignores`, where a repository adds its own test data to the shared entries. Additions only: an entry canon names and a copy does not is reported                                                                    |
 
 The sweep skips those and compares the rest.
 
@@ -186,14 +186,14 @@ The audit exits 0 when clean, 1 when it finds drift, and 2 when it cannot finish
 `check-drift.py` is the entry point: the command line, and `check()`, which reads
 one repository. The rest is the [`drift/`](./drift) package:
 
-| Module | Owns |
-| --- | --- |
-| `github.py` | reading GitHub through `gh`, and what counts as absent, unreadable or incomplete |
-| `inventory.py` | which repositories a sweep reads |
-| `configs.py` | the canonical files and how a copy is compared with them |
-| `workflows.py` | workflow shape, action pins, canonical steps and token settings |
-| `attribution.py` | the attribution workflow contract |
-| `dependabot.py` | Dependabot coverage |
+| Module           | Owns                                                                             |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `github.py`      | reading GitHub through `gh`, and what counts as absent, unreadable or incomplete |
+| `inventory.py`   | which repositories a sweep reads                                                 |
+| `configs.py`     | the canonical files and how a copy is compared with them                         |
+| `workflows.py`   | workflow shape, action pins, canonical steps and token settings                  |
+| `attribution.py` | the attribution workflow contract                                                |
+| `dependabot.py`  | Dependabot coverage                                                              |
 
 The [container check contract](./docs/container-checks.md) defines command direction,
 isolation, image choice and ownership. Native commands run directly on the host;

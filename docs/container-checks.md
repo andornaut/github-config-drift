@@ -17,10 +17,10 @@ ordinary host orchestration; test execution remains isolated.
 
 ## CI
 
-| Project requirements | CI execution |
-| --- | --- |
-| A suitable prebuilt image exists | Run native commands in that image without building an image. |
-| A custom image is necessary | Use Make to build the Dockerfile with `COPY` source and run checks. |
+| Project requirements             | CI execution                                                        |
+| -------------------------------- | ------------------------------------------------------------------- |
+| A suitable prebuilt image exists | Run native commands in that image without building an image.        |
+| A custom image is necessary      | Use Make to build the Dockerfile with `COPY` source and run checks. |
 
 Make and CI use the same image references and frozen dependency locks. An aggregate
 gate installs each image/lock combination once and runs its checks in that
