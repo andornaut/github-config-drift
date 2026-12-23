@@ -20,13 +20,14 @@ import argparse
 import base64
 import binascii
 import difflib
+import fnmatch
 import json
 import re
 import subprocess
 import sys
 import time
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -118,6 +119,52 @@ SHELL_EXEMPT = {
 }
 
 
+# The files Dependabot reads for each ecosystem, matched against a file name. The
+# first ecosystem is the one a finding names; any of them covers the file.
+MANIFESTS = tuple(
+    (ecosystems, re.compile(pattern))
+    for ecosystems, pattern in (
+        (("npm", "bun"), r"package\.json"),
+        (("cargo",), r"Cargo\.toml"),
+        (("gomod",), r"go\.mod"),
+        (("bundler",), r"Gemfile|.+\.gemspec"),
+        (("pip", "uv"), r".*requirements.*\.(txt|in)|pyproject\.toml|setup\.(py|cfg)|Pipfile"),
+        (("docker",), r"(?i)(?!.*\.dockerignore$).*(dockerfile|containerfile).*"),
+        (("docker-compose",), r"(?i)(docker-)?compose(-\w+)?(\.[\w-]+)?\.ya?ml"),
+        (("gitsubmodule",), r"\.gitmodules"),
+        (("composer",), r"composer\.json"),
+        (("maven",), r"pom\.xml"),
+        (("gradle",), r"build\.gradle(\.kts)?"),
+        (("nuget",), r".+\.csproj|packages\.config"),
+        (("terraform",), r".+\.tf"),
+        (("github-actions",), r"action\.ya?ml"),
+    )
+)
+
+# Directories whose manifests nobody here maintains, so none needs an entry. An
+# entry that names one anyway still counts its manifests. A submodule needs no
+# line: a tree lists it as one commit, without its files.
+UNMAINTAINED = {
+    # Installed dependencies, committed by an action that runs from its checkout.
+    "node_modules",
+    # Third-party source, updated as a copy of its upstream.
+    "vendor",
+    "third_party",
+    # Test input: an old or broken version is often the point.
+    "fixtures",
+    "__fixtures__",
+    "testdata",
+}
+
+# The package.json keys Dependabot updates. A peer range is not one of them.
+NPM_DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies")
+
+# The answers that say this token may not read a setting: what a workflow token
+# and a user without the access are told. A rate limit is also a 403 and is not
+# one of these.
+DENIALS = ("Resource not accessible by", "must have repository read permissions", "Must have admin rights")
+
+
 class GhError(RuntimeError):
     """A gh call that could not be completed, as opposed to one that found nothing."""
 
@@ -148,19 +195,21 @@ ATTEMPTS = 3
 _ANSWERED = {}
 
 
-def gh(*args, allow_missing=False):
+def gh(*args, allow_missing=False, allow_denied=False):
     """Run gh and return stdout, reusing an answer already given in this run.
 
     Raises GhError when the call cannot be completed, so a failure stops the
     sweep rather than reducing what it covers. Returns None only when
     allow_missing is set and the API answered 404, which is a repository that
     does not carry the file rather than a query that did not arrive.
+    allow_denied returns None where this token may not read the answer, which
+    GitHub says with a 403 naming the access or, for a private repository, a 404.
 
     A 404 is not retried: it is the answer. Anything else is, since the failures
     worth surviving here are transient, and one unattended run makes several
     hundred calls on a token that is rate limited.
     """
-    key = (args, allow_missing)
+    key = (args, allow_missing, allow_denied)
     if key in _ANSWERED:
         return _ANSWERED[key]
     for attempt in range(ATTEMPTS):
@@ -173,6 +222,11 @@ def gh(*args, allow_missing=False):
         if result.returncode == 0:
             _ANSWERED[key] = result.stdout
             return result.stdout
+        if allow_denied and (
+            MISSING in result.stderr or ("HTTP 403" in result.stderr and any(d in result.stderr for d in DENIALS))
+        ):
+            _ANSWERED[key] = None
+            return None
         if MISSING in result.stderr:
             if allow_missing:
                 _ANSWERED[key] = None
@@ -286,8 +340,43 @@ def qualified_repo(name):
     return name if "/" in name else f"andornaut/{name}"
 
 
+def tree_paths(repo):
+    """Every entry on the default branch as {path: type}, from one call per run.
+
+    A file is a blob, as is a symlink, and a submodule is a commit. A truncated
+    tree is unknown rather than short: a file it left out would read as one the
+    repository does not hold. A repository with no commits holds nothing.
+    """
+    try:
+        answer = gh("api", f"repos/{repo}/git/trees/HEAD?recursive=1")
+    except GhError as error:
+        if "Git Repository is empty" in str(error):
+            return {}
+        raise
+    try:
+        tree = json.loads(answer)
+        if tree["truncated"]:
+            raise GhError(f"the file tree of {repo} came back truncated")
+        return {entry["path"]: entry["type"] for entry in tree["tree"]}
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise GhError(f"invalid file tree for {repo}") from error
+
+
+def may_hold(repo, path):
+    """Whether the default branch can answer for a path, so the call is worth making.
+
+    The tree names every path except what lies behind a submodule or a symlink,
+    which it lists as one entry. Those are still asked for.
+    """
+    entries = tree_paths(repo)
+    above = PurePosixPath(path).parents
+    return path in entries or any(entries.get(str(parent)) in ("blob", "commit") for parent in above)
+
+
 def fetch(repo, path):
     """A repository's file at its default branch, or None when it has none."""
+    if not may_hold(repo, path):
+        return None
     return gh("api", f"repos/{repo}/contents/{path}", "--jq", ".content", allow_missing=True)
 
 
@@ -708,6 +797,8 @@ def workflow_names(repo):
     Named files rather than test.yml alone: a step that moves is otherwise
     skipped silently, which reads the same as having no drift.
     """
+    if not may_hold(repo, ".github/workflows"):
+        return []
     out = gh(
         "api",
         f"repos/{repo}/contents/.github/workflows",
@@ -1086,11 +1177,216 @@ def absent_step_findings(holds, repo, stepped, container_stepped=(), container_s
     return found
 
 
-def check(repo, uses=None):
+def workflow_permissions(repo):
+    """The repository's default workflow token settings, or None where unreadable.
+
+    The endpoint needs admin access, which the scheduled workflow's token does
+    not have.
+    """
+    out = gh("api", f"repos/{repo}/actions/permissions/workflow", allow_denied=True)
+    return None if out is None else json.loads(out)
+
+
+def permission_findings(settings):
+    """A repository's default token is read-only and cannot approve a pull request."""
+    wanted = {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False}
+    return [
+        ("default token permissions", f"{key} is {json.dumps(settings.get(key))}, expected {json.dumps(value)}")
+        for key, value in wanted.items()
+        if settings.get(key) != value
+    ]
+
+
+def manifest_ecosystems(path):
+    """The ecosystems that read a file, or none where it is not a manifest."""
+    name = PurePosixPath(path).name
+    for ecosystems, pattern in MANIFESTS:
+        if pattern.fullmatch(name):
+            return ecosystems
+    if PurePosixPath(path).parent.name == "requirements" and name.endswith((".txt", ".in")):
+        return ("pip", "uv")
+    return ()
+
+
+def manifest_directories(path):
+    """The `directory` values from which Dependabot reads a manifest.
+
+    For Python requirements files it also reads one level of subdirectories.
+    """
+    parent = PurePosixPath("/", path).parent
+    directories = [str(parent)]
+    if "pip" in manifest_ecosystems(path) and path.endswith((".txt", ".in")) and parent.name:
+        directories.append(str(parent.parent))
+    return directories
+
+
+def entry_directories(update):
+    """The directory patterns of one entry. Only `directories` takes a glob, so a
+    `directory` holding one names nothing.
+    """
+    single = update.get("directory")
+    listed = update.get("directories") or []
+    if single is not None:
+        listed = [] if "*" in str(single) else [single]
+    return ["/" + str(item).strip("/") for item in listed]
+
+
+def glob_match(path, pattern):
+    """Path matching where `*` is one segment and `**` any number of them.
+
+    PurePosixPath.full_match does this from Python 3.13.
+    """
+
+    def match(parts, wanted):
+        if not wanted:
+            return not parts
+        if wanted[0] == "**":
+            return any(match(parts[i:], wanted[1:]) for i in range(len(parts) + 1))
+        return bool(parts) and fnmatch.fnmatchcase(parts[0], wanted[0]) and match(parts[1:], wanted[1:])
+
+    return match(PurePosixPath(path).parts, PurePosixPath(pattern).parts)
+
+
+def matches(directories, pattern):
+    return any(glob_match(directory, pattern) for directory in directories)
+
+
+def has_nothing_to_update(path, text):
+    """Whether an uncovered manifest declares nothing Dependabot would update."""
+    name = PurePosixPath(path).name
+    ecosystems = manifest_ecosystems(path)
+    if name == "package.json":
+        return not any(json.loads(text).get(key) for key in NPM_DEPENDENCIES)
+    if name == "pyproject.toml":
+        tree = tomllib.loads(text)
+        project = tree.get("project", {})
+        return not (
+            project.get("dependencies")
+            or project.get("optional-dependencies")
+            or tree.get("dependency-groups")
+            or tree.get("build-system", {}).get("requires")
+            or tree.get("tool", {}).get("poetry")
+        )
+    if name == "setup.cfg":
+        return not re.search(r"^(install_requires|setup_requires|\[options\.extras_require\])", text, re.MULTILINE)
+    if "docker" in ecosystems:
+        return not re.search(r"^\s*FROM\s", text, re.MULTILINE | re.IGNORECASE)
+    if "docker-compose" in ecosystems:
+        # A service that only builds is updated through its Dockerfile.
+        return not re.search(r"^\s*image:", text, re.MULTILINE)
+    if "github-actions" in ecosystems:
+        return not actions_used(text)
+    return False
+
+
+def workspace_patterns(paths, read, path):
+    """The member patterns, and the excluded ones, of a workspace root manifest."""
+    if path.name == "Cargo.toml":
+        workspace = tomllib.loads(read(str(path))).get("workspace", {})
+        return workspace.get("members", []), workspace.get("exclude", [])
+    declared = json.loads(read(str(path))).get("workspaces") or []
+    patterns = list(declared.get("packages", []) if isinstance(declared, dict) else declared)
+    pnpm = str(path.with_name("pnpm-workspace.yaml"))
+    if pnpm in paths:
+        patterns += (yaml.safe_load(read(pnpm)) or {}).get("packages", [])
+    members = [p for p in patterns if not p.startswith("!")]
+    return members, [p[1:] for p in patterns if p.startswith("!")]
+
+
+def workspace_member(paths, read, covered, path):
+    """Whether a covered workspace root above a manifest names it as a member."""
+    manifest = PurePosixPath(path)
+    if manifest.name not in ("package.json", "Cargo.toml"):
+        return False
+    for above in manifest.parent.parents:
+        root = above / manifest.name
+        if str(root) not in paths or not covered(str(root)):
+            continue
+        member = manifest.parent.relative_to(above)
+        members, excluded = workspace_patterns(paths, read, root)
+        if any(glob_match(member, p) for p in members) and not any(glob_match(member, p) for p in excluded):
+            return True
+    return False
+
+
+def kubernetes_manifest(paths, read, pattern):
+    """Whether a directory holds the YAML the docker ecosystem also reads."""
+    return any(
+        path.endswith((".yml", ".yaml"))
+        and matches(manifest_directories(path), pattern)
+        and re.search(r"^apiVersion:", read(path), re.MULTILINE)
+        for path in paths
+    )
+
+
+def dependabot_findings(read, paths):
+    """Manifests no Dependabot entry covers, and entries that cover no manifest.
+
+    `paths` is every file in the repository and `read` returns the text of one,
+    asked only where the names alone do not settle it.
+    """
+    label = ".github/dependabot.yml"
+    document = yaml.safe_load(read(label)) if label in paths else {"updates": []}
+    updates = document.get("updates") if isinstance(document, dict) else None
+    if not isinstance(updates, list) or not all(isinstance(update, dict) for update in updates):
+        return [(label, "no list of updates")]
+    entries = [(update.get("package-ecosystem"), entry_directories(update)) for update in updates]
+
+    def covers(ecosystems, directories):
+        return any(
+            ecosystem in ecosystems and any(matches(directories, pattern) for pattern in patterns)
+            for ecosystem, patterns in entries
+        )
+
+    def covered(path):
+        return covers(manifest_ecosystems(path), manifest_directories(path))
+
+    complaints = []
+    workflows = [p for p in paths if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p)]
+    if workflows and not covers(("github-actions",), ["/", "/.github/workflows"]):
+        complaints.append("no github-actions entry for /, and the repository has workflows")
+
+    held = set(paths)
+    for path in sorted(held):
+        ecosystems = manifest_ecosystems(path)
+        if (
+            not ecosystems
+            or UNMAINTAINED & set(PurePosixPath(path).parts[:-1])
+            or covered(path)
+            or workspace_member(held, read, covered, path)
+            or has_nothing_to_update(path, read(path))
+        ):
+            continue
+        complaints.append(f"no {ecosystems[0]} entry for {manifest_directories(path)[0]} ({path})")
+
+    known = {ecosystem for ecosystems, _ in MANIFESTS for ecosystem in ecosystems}
+    for ecosystem, patterns in entries:
+        if ecosystem not in known:
+            complaints.append(f"cannot check the {ecosystem} entry: MANIFESTS does not list its files")
+            continue
+        if not patterns:
+            complaints.append(f"the {ecosystem} entry names no directory, or a glob outside `directories`")
+        for pattern in patterns:
+            found = any(
+                ecosystem in manifest_ecosystems(path) and matches(manifest_directories(path), pattern)
+                for path in paths
+            )
+            if ecosystem == "github-actions" and pattern in ("/", "/.github/workflows"):
+                found = found or bool(workflows)
+            if ecosystem == "docker":
+                found = found or kubernetes_manifest(paths, read, pattern)
+            if not found:
+                complaints.append(f"the {ecosystem} entry for {pattern} has no manifest")
+
+    return [(label, "\n".join(complaints))] if complaints else []
+
+
+def check(repo, uses=None, unread=None):
     """Every drifted artifact in one repository, as (label, diff) pairs.
 
     `uses` accumulates the action refs seen, for the cross-repository tally that
-    one repository on its own cannot produce.
+    one repository on its own cannot produce. `unread` accumulates the
+    repositories whose token settings this token may not read.
     """
 
     def holds(language):
@@ -1177,6 +1473,22 @@ def check(repo, uses=None):
         if diff:
             found.append((path, diff))
 
+    files = [path for path, kind in tree_paths(repo).items() if kind == "blob"]
+
+    def read(path):
+        content = fetch(repo, path)
+        if content is None:
+            raise GhError(f"{repo}: {path} is in the file tree but could not be read")
+        return decode(content)
+
+    found += dependabot_findings(read, files)
+
+    settings = workflow_permissions(repo)
+    if settings is not None:
+        found += permission_findings(settings)
+    elif unread is not None:
+        unread.append(repo)
+
     return found
 
 
@@ -1241,6 +1553,7 @@ def main():
         # so --repo collects nothing and reports nothing.
         uses = None if args.repo else {}
         report = []
+        unread = []
         for number, name in enumerate(names, start=1):
             # On stderr, and before the repository is read rather than after: the
             # report is buffered, so a run killed by the job's own timeout prints
@@ -1248,7 +1561,7 @@ def main():
             # far it reached. stdout stays the report and nothing else.
             print(f"[{number}/{len(names)}] {name}", file=sys.stderr)
             try:
-                rows = check(name, uses)
+                rows = check(name, uses, unread)
             except UNREADABLE as err:
                 rows = [("unreadable file", f"{type(err).__name__}: {err}")]
             report += [(f"{name}: {label}", diff) for label, diff in rows]
@@ -1265,9 +1578,14 @@ def main():
         print(f"\n{len(report)} finding(s). Where one is a difference from configs/, read the diff")
         print("before deciding which side moves: a repository ahead of canon is worth adopting,")
         print("not reverting.")
-        return 1
-    print(f"{len(names)} repositories checked, no drift.")
-    return 0
+    else:
+        print(f"{len(names)} repositories checked, no drift.")
+    # Said on every run it applies to, clean or not: a setting nobody could read
+    # is otherwise indistinguishable from one that passed.
+    if unread:
+        print(f"\nNot checked: default token permissions, which this token cannot read, in {len(unread)}")
+        print("repositories: " + ", ".join(unread))
+    return 1 if report else 0
 
 
 if __name__ == "__main__":

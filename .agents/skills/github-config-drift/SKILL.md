@@ -29,7 +29,8 @@ Exit 0 is clean, 1 is drift, 2 is incomplete: re-run, and report it as unknown i
 and the `--source-dir`, `--repo` and `--exclude` options. Do not repeat its checks by hand. An
 exemption goes in `check-drift.py` with its reason, not in this file.
 
-The checks below are what the script does not read. Use an explicitly requested scope in place of
+The checks below are what the script does not read. It also lists the repositories whose default
+token permissions it could not read: report those as unknown. Use an explicitly requested scope in place of
 the default list, and report repositories whose status or data could not be read.
 
 ## Gather
@@ -42,7 +43,6 @@ Fetch once to one file per repository and dimension, then analyze offline.
 | Files and workflow bodies | `git/trees/{branch}?recursive=1`, `git/blobs/{sha}` |
 | Rulesets | `rulesets`, then `rulesets/{id}` (the list omits rules) |
 | Legacy branch protection | `branches/{branch}/protection` |
-| Default token scope | `actions/permissions/workflow` |
 | Runs | `actions/runs` with `--paginate` |
 | Tags and releases | `tags`, `releases/tags/{tag}` |
 
@@ -64,14 +64,9 @@ branch `push`. A required context that no job produces blocks every PR. A defaul
 is not required is advisory. Contexts are whole job names, matrix legs included; require a stable
 aggregator job for a matrix.
 
-### Token permissions
+### Dependabot update jobs
 
-`default_workflow_permissions` is `read` and `can_approve_pull_request_reviews` is `false`.
-
-### Dependabot
-
-Every manifest present, nested ones included, has a `package-ecosystem` entry, and every entry has
-a manifest. Update jobs can fail while CI stays green:
+Update jobs can fail while CI stays green:
 
 ```bash
 gh api --paginate "repos/$r/actions/runs?event=dynamic&per_page=100" \

@@ -275,6 +275,7 @@ class TestAFailedQueryCannotReduceTheSweep:
         raise AssertionError("a failed languages query must not read as the language being absent")
 
     def test_workflow_names_still_allows_a_repository_with_no_workflows(self, monkeypatch):
+        monkeypatch.setattr(cd, "tree_paths", lambda repo: {".github/workflows": "tree"})
         monkeypatch.setattr(cd.subprocess, "run", run_returning(StubResult(1, "", "gh: Not Found (HTTP 404)")))
         assert cd.workflow_names("whatever") == []
 
@@ -293,6 +294,7 @@ class TestNamesAreReadOneToALine:
         assert cd.holds_language("whatever", "Jupyter Notebook")
 
     def test_a_workflow_name_holding_a_space_survives_whole(self, monkeypatch):
+        monkeypatch.setattr(cd, "tree_paths", lambda repo: {".github/workflows": "tree"})
         monkeypatch.setattr(cd.subprocess, "run", run_returning(StubResult(0, "my workflow.yml\nREADME.md\n")))
         assert cd.workflow_names("whatever") == ["my workflow.yml"]
 
@@ -487,7 +489,7 @@ def raising(error):
 def checking(answers):
     """A check() stand-in answering per repository; an exception value is raised instead."""
 
-    def check(repo, uses=None):
+    def check(repo, uses=None, unread=None):
         answer = answers[repo]
         if isinstance(answer, Exception):
             raise answer
@@ -685,7 +687,7 @@ class TestMain:
     def test_the_cross_repository_tally_is_reported_even_where_no_repository_drifted(self, monkeypatch, capsys):
         monkeypatch.setattr(cd, "repositories", lambda: ["gog", "mrs"])
 
-        def check(repo, uses=None):
+        def check(repo, uses=None, unread=None):
             uses.setdefault("some/action", {}).setdefault("main", []).append(repo)
             return []
 
@@ -700,7 +702,7 @@ class TestMain:
         monkeypatch.setattr(cd, "repositories", lambda: ["andornaut/andornaut", "andornaut/gog"])
         seen = []
 
-        def check(repo, uses=None):
+        def check(repo, uses=None, unread=None):
             seen.append(repo)
             return [("ruff.toml", "drifted")]
 
@@ -715,7 +717,7 @@ class TestMain:
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--repo", "andornaut", "--exclude", "andornaut"])
         seen = []
 
-        def check(repo, uses=None):
+        def check(repo, uses=None, unread=None):
             seen.append(repo)
             return []
 
@@ -729,7 +731,7 @@ class TestMain:
         monkeypatch.setattr(cd, "repositories", raising(AssertionError("the listing must not be asked for")))
         seen = []
 
-        def check(repo, uses=None):
+        def check(repo, uses=None, unread=None):
             seen.append((repo, uses))
             return []
 
@@ -738,9 +740,311 @@ class TestMain:
         assert seen == [(expected, None)]
 
 
+def dependabot(*entries):
+    """A dependabot.yml holding (ecosystem, directory or directories) entries."""
+    updates = [
+        {"package-ecosystem": eco, ("directories" if isinstance(where, list) else "directory"): where}
+        for eco, where in entries
+    ]
+    return yaml.safe_dump({"version": 2, "updates": updates})
+
+
+def coverage(files, *entries):
+    """The complaints about a repository holding `files` and these entries."""
+    if entries:
+        files = {**files, ".github/dependabot.yml": dependabot(*entries)}
+    found = cd.dependabot_findings(files.__getitem__, list(files))
+    return found[0][1].splitlines() if found else []
+
+
+DEPENDS = '{"dependencies": {"a": "1.0.0"}}'
+
+
+class TestDependabotCoverage:
+    def test_a_nested_manifest_with_no_entry_is_named_beside_the_covered_one(self):
+        files = {"package.json": DEPENDS, "tests/e2e/package.json": DEPENDS}
+        assert coverage(files, ("npm", "/")) == ["no npm entry for /tests/e2e (tests/e2e/package.json)"]
+
+    def test_a_repository_with_no_dependabot_file_is_told_each_entry_it_lacks(self):
+        files = {"go.mod": "", ".github/workflows/test.yml": ""}
+        assert coverage(files) == [
+            "no github-actions entry for /, and the repository has workflows",
+            "no gomod entry for / (go.mod)",
+        ]
+
+    @pytest.mark.parametrize("directory", ["/", "/.github/workflows"])
+    def test_either_spelling_covers_the_workflows(self, directory):
+        assert coverage({".github/workflows/a.yml": ""}, ("github-actions", directory)) == []
+
+    def test_an_entry_of_another_ecosystem_does_not_cover_a_manifest(self):
+        assert coverage({"go.mod": "", "Cargo.toml": ""}, ("cargo", "/")) == ["no gomod entry for / (go.mod)"]
+
+    @pytest.mark.parametrize(
+        ("name", "ecosystem"),
+        [
+            ("Cargo.toml", "cargo"),
+            ("go.mod", "gomod"),
+            ("Gemfile", "bundler"),
+            ("x.gemspec", "bundler"),
+            ("requirements-dev.txt", "pip"),
+            ("requirements.in", "uv"),
+            ("Pipfile", "pip"),
+            (".gitmodules", "gitsubmodule"),
+            ("composer.json", "composer"),
+            ("pom.xml", "maven"),
+            ("build.gradle.kts", "gradle"),
+            ("x.csproj", "nuget"),
+            ("main.tf", "terraform"),
+        ],
+    )
+    def test_each_manifest_name_asks_for_its_ecosystem(self, name, ecosystem):
+        assert coverage({name: ""}, (ecosystem, "/")) == []
+        assert len(coverage({name: ""})) == 1
+
+    def test_bun_covers_a_package_json(self):
+        assert coverage({"package.json": DEPENDS}, ("bun", "/")) == []
+
+    @pytest.mark.parametrize(
+        ("pattern", "expected"),
+        [("/.github/actions/*", []), ("/**", []), ("/.github/*", 2)],
+    )
+    def test_directories_take_a_glob(self, pattern, expected):
+        files = {".github/actions/a/action.yml": "runs:\n  steps:\n    - uses: a/b@v1.0.0\n"}
+        complaints = coverage(files, ("github-actions", [pattern]))
+        assert (len(complaints) if expected else complaints) == expected
+
+    def test_the_singular_directory_takes_no_glob(self):
+        assert coverage({"a/go.mod": ""}, ("gomod", "/*")) == [
+            "no gomod entry for /a (a/go.mod)",
+            "the gomod entry names no directory, or a glob outside `directories`",
+        ]
+
+    @pytest.mark.parametrize(
+        "path", ["node_modules/a", "vendor/a", "third_party/a", "fixtures/a", "a/__fixtures__", "testdata"]
+    )
+    def test_a_manifest_nobody_here_maintains_needs_no_entry(self, path):
+        assert coverage({f"{path}/go.mod": ""}) == []
+
+    def test_an_entry_naming_an_unmaintained_manifest_still_counts_it(self):
+        assert coverage({"vendor/go.mod": ""}, ("gomod", "/vendor")) == []
+
+    @pytest.mark.parametrize(
+        ("path", "empty", "declaring"),
+        [
+            ("package.json", '{"peerDependencies": {"a": "1"}}', DEPENDS),
+            ("package.json", "{}", '{"devDependencies": {"a": "1"}}'),
+            ("package.json", "{}", '{"optionalDependencies": {"a": "1"}}'),
+            ("pyproject.toml", "[tool.ruff]", '[project]\ndependencies = ["a"]'),
+            ("pyproject.toml", "[project]", '[project.optional-dependencies]\nd = ["a"]'),
+            ("pyproject.toml", "[project]", '[dependency-groups]\nd = ["a"]'),
+            ("pyproject.toml", "[project]", '[build-system]\nrequires = ["a"]'),
+            ("pyproject.toml", "[project]", '[tool.poetry]\nname = "a"'),
+            ("setup.cfg", "[flake8]\n", "[options]\ninstall_requires =\n    a\n"),
+            ("Dockerfile", "# notes\n", "FROM alpine:3\n"),
+            ("a.Containerfile", "", "from alpine:3\n"),
+            ("compose.yaml", "services:\n  a:\n    build: .\n", "services:\n  a:\n    image: a:1\n"),
+            ("action.yml", "runs:\n  using: composite\n", "    - uses: a/b@v1.0.0\n"),
+        ],
+    )
+    def test_only_a_manifest_declaring_something_to_update_needs_an_entry(self, path, empty, declaring):
+        assert coverage({path: empty}) == []
+        assert len(coverage({path: declaring})) == 1
+
+    def test_a_dockerignore_file_is_not_a_dockerfile(self):
+        assert coverage({"Dockerfile.dockerignore": "FROM\n"}) == []
+
+    def test_a_covered_manifest_is_not_read(self):
+        def read(path):
+            assert path == ".github/dependabot.yml"
+            return dependabot(("npm", "/"))
+
+        assert cd.dependabot_findings(read, ["package.json", ".github/dependabot.yml"]) == []
+
+    @pytest.mark.parametrize(
+        ("root", "extra"),
+        [
+            pytest.param('{"workspaces": ["packages/*"]}', {}, id="list"),
+            pytest.param('{"workspaces": {"packages": ["./packages/*/"]}}', {}, id="object"),
+            pytest.param("{}", {"pnpm-workspace.yaml": "packages:\n  - packages/*\n"}, id="pnpm"),
+        ],
+    )
+    def test_an_npm_workspace_member_is_covered_by_its_root(self, root, extra):
+        files = {"package.json": root, "packages/a/package.json": DEPENDS, "other/package.json": DEPENDS, **extra}
+        assert coverage(files, ("npm", "/")) == ["no npm entry for /other (other/package.json)"]
+
+    def test_an_excluded_workspace_member_needs_its_own_entry(self):
+        root = '{"workspaces": ["packages/*", "!packages/b"]}'
+        files = {"package.json": root, "packages/a/package.json": DEPENDS, "packages/b/package.json": DEPENDS}
+        assert coverage(files, ("npm", "/")) == ["no npm entry for /packages/b (packages/b/package.json)"]
+
+    def test_a_workspace_whose_root_is_uncovered_covers_nothing(self):
+        files = {"package.json": '{"workspaces": ["a"]}', "a/package.json": DEPENDS}
+        assert coverage(files) == ["no npm entry for /a (a/package.json)"]
+
+    def test_a_cargo_workspace_member_is_covered_unless_excluded(self):
+        root = '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/b"]'
+        files = {"Cargo.toml": root, "crates/a/Cargo.toml": "", "crates/b/Cargo.toml": ""}
+        assert coverage(files, ("cargo", "/")) == ["no cargo entry for /crates/b (crates/b/Cargo.toml)"]
+
+    @pytest.mark.parametrize("path", ["docs/requirements.txt", "requirements/dev.txt", "requirements/dev.in"])
+    def test_a_pip_entry_reads_requirements_one_directory_down(self, path):
+        assert coverage({path: ""}, ("pip", "/")) == []
+
+    @pytest.mark.parametrize("path", ["a/b/requirements.txt", "docs/pyproject.toml"])
+    def test_a_pip_entry_reads_no_further(self, path):
+        files = {path: '[project]\ndependencies = ["a"]'}
+        assert len(coverage(files, ("pip", "/"))) == 2
+
+    def test_an_entry_with_no_manifest_is_named(self):
+        assert coverage({"go.mod": ""}, ("gomod", "/"), ("cargo", "/")) == ["the cargo entry for / has no manifest"]
+
+    def test_each_listed_directory_needs_a_manifest(self):
+        assert coverage({"a/go.mod": ""}, ("gomod", ["/a", "/b"])) == ["the gomod entry for /b has no manifest"]
+
+    def test_a_github_actions_entry_with_nothing_to_read_is_named(self):
+        assert coverage({}, ("github-actions", "/")) == ["the github-actions entry for / has no manifest"]
+
+    def test_an_entry_this_cannot_check_is_said_rather_than_passed(self):
+        assert coverage({}, ("elm", "/")) == ["cannot check the elm entry: MANIFESTS does not list its files"]
+
+    def test_an_entry_naming_no_directory_is_named(self):
+        files = {".github/dependabot.yml": "updates:\n  - package-ecosystem: gomod\n"}
+        assert coverage(files) == ["the gomod entry names no directory, or a glob outside `directories`"]
+
+    @pytest.mark.parametrize("text", ["", "updates: 1\n", "updates:\n  - gomod\n"])
+    def test_a_file_with_no_list_of_updates_is_reported(self, text):
+        assert coverage({".github/dependabot.yml": text}) == ["no list of updates"]
+
+    def test_a_docker_entry_over_kubernetes_yaml_has_its_manifest(self):
+        files = {"k8s/pod.yaml": "apiVersion: v1\nkind: Pod\n", "other/a.yaml": "a: 1\n"}
+        assert coverage(files, ("docker", ["/k8s", "/other"])) == ["the docker entry for /other has no manifest"]
+
+
+class TestTokenSettings:
+    def test_the_read_only_settings_report_nothing(self):
+        assert cd.permission_findings(READ_ONLY) == []
+
+    @pytest.mark.parametrize(
+        ("key", "value"), [("default_workflow_permissions", "write"), ("can_approve_pull_request_reviews", True)]
+    )
+    def test_each_looser_setting_is_reported(self, key, value):
+        [(_, body)] = cd.permission_findings({**READ_ONLY, key: value})
+        assert body.startswith(f"{key} is {json.dumps(value)}")
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "gh: Resource not accessible by integration (HTTP 403)",
+            "gh: You must have repository read permissions. (HTTP 403)",
+            "gh: Must have admin rights to Repository. (HTTP 403)",
+            "gh: Not Found (HTTP 404)",
+        ],
+    )
+    def test_a_lack_of_access_is_unread_without_retrying(self, monkeypatch, stderr):
+        run = run_returning(StubResult(1, "", stderr))
+        monkeypatch.setattr(cd.subprocess, "run", run)
+        assert cd.workflow_permissions("a/b") is None
+        assert len(run.calls) == 1
+
+    @pytest.mark.parametrize(
+        "stderr", ["gh: API rate limit exceeded (HTTP 403)", "Resource not accessible by (HTTP 500)"]
+    )
+    def test_any_other_failure_is_retried_and_ends_the_sweep(self, monkeypatch, stderr):
+        run = run_returning(StubResult(1, "", stderr))
+        monkeypatch.setattr(cd.subprocess, "run", run)
+        monkeypatch.setattr(cd.time, "sleep", lambda _: None)
+        with pytest.raises(cd.GhError):
+            cd.workflow_permissions("a/b")
+        assert len(run.calls) == cd.ATTEMPTS
+
+    def test_readable_settings_are_returned(self, monkeypatch):
+        monkeypatch.setattr(cd.subprocess, "run", run_returning(StubResult(stdout=json.dumps(READ_ONLY))))
+        assert cd.workflow_permissions("a/b") == READ_ONLY
+
+    @pytest.mark.parametrize(("rows", "code"), [([], 0), ([("ruff.toml", "drifted")], 1)])
+    def test_the_repositories_not_read_are_named_whatever_the_result(self, monkeypatch, capsys, rows, code):
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote"])
+        monkeypatch.setattr(cd, "repositories", lambda: ["a/one", "a/two"])
+
+        def check(repo, uses=None, unread=None):
+            unread.append(repo)
+            return rows
+
+        monkeypatch.setattr(cd, "check", check)
+        assert cd.main() == code
+        out = capsys.readouterr().out
+        assert "Not checked: default token permissions" in out
+        assert "a/one, a/two" in out
+
+
+class TestTreePaths:
+    @staticmethod
+    def answer(monkeypatch, body):
+        run = run_returning(StubResult(stdout=body))
+        monkeypatch.setattr(cd.subprocess, "run", run)
+        return run
+
+    def test_every_entry_comes_from_one_call_with_its_type(self, monkeypatch):
+        tree = [{"path": "a", "type": "tree"}, {"path": "a/b", "type": "blob"}, {"path": "s", "type": "commit"}]
+        run = self.answer(monkeypatch, json.dumps({"truncated": False, "tree": tree}))
+        assert cd.tree_paths("o/r") == {"a": "tree", "a/b": "blob", "s": "commit"}
+        assert run.calls == [["gh", "api", "repos/o/r/git/trees/HEAD?recursive=1"]]
+
+    def test_a_repository_with_no_commits_holds_nothing(self, monkeypatch):
+        monkeypatch.setattr(
+            cd.subprocess, "run", run_returning(StubResult(1, "", "gh: Git Repository is empty. (HTTP 409)"))
+        )
+        monkeypatch.setattr(cd.time, "sleep", lambda _: None)
+        assert cd.tree_paths("o/r") == {}
+
+    def test_any_other_failure_to_read_the_tree_ends_the_sweep(self, monkeypatch):
+        monkeypatch.setattr(cd.subprocess, "run", run_returning(StubResult(1, "", "HTTP 500")))
+        monkeypatch.setattr(cd.time, "sleep", lambda _: None)
+        with pytest.raises(cd.GhError):
+            cd.tree_paths("o/r")
+
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            pytest.param("a/b", True, id="listed-file"),
+            pytest.param("a", True, id="listed-directory"),
+            pytest.param("s", True, id="submodule-itself"),
+            pytest.param("s/x/y", True, id="behind-a-submodule"),
+            pytest.param("link/x", True, id="behind-a-symlink"),
+            pytest.param("a/c", False, id="absent-from-a-listed-directory"),
+            pytest.param("c", False, id="absent"),
+        ],
+    )
+    def test_only_a_path_the_tree_rules_out_is_not_asked_for(self, monkeypatch, path, expected):
+        entries = {"a": "tree", "a/b": "blob", "s": "commit", "link": "blob"}
+        monkeypatch.setattr(cd, "tree_paths", lambda repo: entries)
+        asked = []
+        monkeypatch.setattr(cd, "gh", lambda *args, **kwargs: asked.append(args) or "")
+        cd.fetch("o/r", path)
+        assert bool(asked) is expected
+
+    def test_a_repository_with_no_workflows_directory_is_not_asked_to_list_it(self, monkeypatch):
+        monkeypatch.setattr(cd, "tree_paths", lambda repo: {".github": "tree"})
+        monkeypatch.setattr(cd, "gh", raising(AssertionError("the listing must not be asked for")))
+        assert cd.workflow_names("o/r") == []
+
+    def test_a_truncated_tree_ends_the_run_as_incomplete(self, monkeypatch, capsys):
+        self.answer(monkeypatch, '{"truncated": true, "tree": []}')
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--repo", "o/r"])
+        assert cd.main() == 2
+        assert "truncated" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("body", ['{"truncated": true, "tree": []}', "{}", "not json"])
+    def test_a_tree_that_cannot_be_read_whole_is_unknown(self, monkeypatch, body):
+        self.answer(monkeypatch, body)
+        with pytest.raises(cd.GhError):
+            cd.tree_paths("o/r")
+
+
 def test_repository_reads_use_the_qualified_owner_and_name(monkeypatch):
     run = run_returning(StubResult(0, "body"), StubResult(0, "Shell\n"), StubResult(0, "ci.yml\n"))
     monkeypatch.setattr(cd.subprocess, "run", run)
+    monkeypatch.setattr(cd, "tree_paths", lambda repo: {"README.md": "blob", ".github/workflows": "tree"})
 
     assert cd.fetch("other/project", "README.md") == "body"
     assert cd.holds_language("other/project", "Shell")
@@ -884,15 +1188,25 @@ CANONICAL_STEPS = (
 )
 
 
-def repository(files, languages=(), workflows=()):
-    """Stand-ins for the three calls check() makes to reach a repository.
+READ_ONLY = {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False}
+
+
+def repository(files, languages=(), workflows=(), permissions=READ_ONLY):
+    """Stand-ins for the calls check() makes to reach a repository.
 
     Returns the patches to apply and the list the calls are recorded into, so a
     test can assert what was asked for as well as what came back.
+
+    fetch() and workflow_names() are left real and gh() is replaced under them,
+    so the list holds only the requests the tree did not rule out.
     """
     calls = []
 
-    def fetch(repo, path):
+    def gh(*args, **kwargs):
+        path = args[1].partition("/contents/")[2]
+        if path == ".github/workflows":
+            calls.append("workflows/")
+            return "".join(f"{name}\n" for name in workflows)
         calls.append(path)
         text = files.get(path)
         return None if text is None else base64.b64encode(text.encode()).decode()
@@ -901,11 +1215,26 @@ def repository(files, languages=(), workflows=()):
         calls.append(f"languages/{language}")
         return language in languages
 
-    def workflow_names(repo):
-        calls.append("workflows/")
-        return list(workflows)
+    def tree_paths(repo):
+        # One request a run, however often it is asked: gh() holds the answer.
+        if "tree" not in calls:
+            calls.append("tree")
+        entries = dict.fromkeys(files, "blob")
+        if workflows:
+            entries[".github/workflows"] = "tree"
+            entries |= {f".github/workflows/{name}": "blob" for name in workflows}
+        return entries
 
-    return {"fetch": fetch, "holds_language": holds_language, "workflow_names": workflow_names}, calls
+    def workflow_permissions(repo):
+        calls.append("permissions")
+        return permissions
+
+    return {
+        "gh": gh,
+        "holds_language": holds_language,
+        "tree_paths": tree_paths,
+        "workflow_permissions": workflow_permissions,
+    }, calls
 
 
 class TestAttributionDag:
@@ -1267,24 +1596,46 @@ class TestCheck:
                 "no markdownlint step in any workflow, and every repository here holds Markdown",
             ),
         ]
+        # No file is asked for: the tree already says each one is absent, and a
+        # request that can only answer 404 spends the workflow token's budget.
         assert calls == [
+            "tree",
+            "languages/Go",
+            "languages/Python",
+            "languages/Shell",
+            "permissions",
+        ]
+
+    def test_only_the_files_the_tree_holds_are_asked_for_and_in_gate_order(self, monkeypatch):
+        files = dict.fromkeys(
+            [
+                ".golangci.yml",
+                "ruff.toml",
+                ".markdownlint-cli2.yaml",
+                "eslint.config.base.mjs",
+                ".lintstagedrc",
+                ".husky/pre-commit",
+                ".github/workflows/ai-attributions.yml",
+                "tests/container/stock",
+            ],
+            "{}",
+        )
+        files["ruff.toml"] = ""
+        _, calls = self.run(monkeypatch, files, workflows=("ai-attributions.yml",))
+        assert [call for call in calls if not call.startswith("languages/")] == [
+            "tree",
             ".golangci.yml",
             "ruff.toml",
             ".markdownlint-cli2.yaml",
-            "languages/Go",
-            "languages/Python",
             "eslint.config.base.mjs",
             ".lintstagedrc",
-            "package.json",
             ".husky/pre-commit",
-            "package.json",
             ".github/workflows/ai-attributions.yml",
             "workflows/",
-            "languages/Shell",
-            # Asked for a third time, and answered from the cache in gh(): the
-            # markdownlint step is excused where a repository pins the tool.
-            "package.json",
+            # Asked for again by the listing, and answered from the cache in gh().
+            ".github/workflows/ai-attributions.yml",
             "tests/container/stock",
+            "permissions",
         ]
 
     @pytest.mark.parametrize(
@@ -1317,6 +1668,7 @@ class TestCheck:
                     "      - uses: actions/checkout@v7.0.1\n",
                     "      - uses: actions/checkout@v7.0.1\n" + CANONICAL_STEPS + "\n",
                 ),
+                ".github/dependabot.yml": dependabot(("github-actions", "/")),
             },
             languages=("Shell",),
             workflows=("test.yml",),
@@ -1357,8 +1709,39 @@ class TestCheck:
         assert "workflow shape (build.yml)" in labels
         assert "markdownlint step (build.yml)" in labels
 
+    def test_a_file_gone_between_the_tree_and_its_read_ends_the_run_as_incomplete(self, monkeypatch, capsys):
+        patches, _ = repository({"Dockerfile": None})
+        for name, value in patches.items():
+            monkeypatch.setattr(cd, name, value)
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--repo", "demo"])
+        assert cd.main() == 2
+        assert "Dockerfile is in the file tree but could not be read" in capsys.readouterr().err
+
+    def test_the_tree_and_the_token_settings_are_checked(self, monkeypatch):
+        patches, _ = repository({"go.mod": ""}, permissions={**READ_ONLY, "default_workflow_permissions": "write"})
+        for name, value in patches.items():
+            monkeypatch.setattr(cd, name, value)
+        unread = []
+        found = dict(cd.check("demo", unread=unread))
+        assert found[".github/dependabot.yml"] == "no gomod entry for / (go.mod)"
+        assert "default_workflow_permissions" in found["default token permissions"]
+        assert unread == []
+
+    def test_a_repository_whose_token_settings_cannot_be_read_is_named_not_passed(self, monkeypatch):
+        patches, _ = repository({}, permissions=None)
+        for name, value in patches.items():
+            monkeypatch.setattr(cd, name, value)
+        unread = []
+        found = cd.check("demo", unread=unread)
+        assert "default token permissions" not in dict(found)
+        assert unread == ["demo"]
+
     def test_a_workflow_listed_but_no_longer_there_is_skipped_rather_than_fatal(self, monkeypatch):
-        found, calls = self.run(monkeypatch, {}, workflows=("gone.yml",))
+        # In the tree and the listing, and then a 404: a push between the calls.
+        patches, calls = repository({}, workflows=("gone.yml",))
+        for name, value in patches.items():
+            monkeypatch.setattr(cd, name, value)
+        found = cd.check("demo")
         assert ".github/workflows/gone.yml" in calls
         assert not any("gone.yml" in label for label, _ in found)
 
@@ -1410,7 +1793,8 @@ class TestNativeFormattingHooks:
         assert ".lintstagedrc" in calls
         assert ".husky/pre-commit" in calls
         assert "Makefile" not in calls
-        assert [path for path in calls if path.startswith("tests/container/")] == ["tests/container/stock"]
+        # The repository holds no container file, so the tree rules each one out.
+        assert [path for path in calls if path.startswith("tests/container/")] == []
 
     @pytest.mark.parametrize(
         ("formatter", "hook", "labels"),

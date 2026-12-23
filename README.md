@@ -74,6 +74,34 @@ further calls:
 The version tally is the one check that means nothing for a single repository, so
 `--repo` collects and reports none of it.
 
+## Token permissions
+
+`default_workflow_permissions` is `read` and `can_approve_pull_request_reviews`
+is `false`. Reading them needs admin access, which the scheduled workflow's
+`GITHUB_TOKEN` does not have. A repository whose settings the token may not read
+is listed as not checked at the end of the output, without changing the exit
+code. Run the sweep locally with an admin account to check it. A rate limit or any
+other failure ends the run with exit 2.
+
+## Dependabot coverage
+
+The default branch's file tree, read in one call, is compared with
+`.github/dependabot.yml`: every manifest needs an entry of its ecosystem for its
+directory, workflows need a `github-actions` entry for `/`, and every entry needs
+a manifest. A truncated tree ends the run with exit 2.
+
+No entry is asked for where there is nothing to maintain:
+
+- a workspace member whose npm, pnpm or Cargo workspace root is covered
+- a manifest declaring nothing Dependabot updates, such as a `package.json` with
+  only peer dependencies or a compose file that only builds
+- files under the directories `UNMAINTAINED` names in `check-drift.py`, and in
+  submodules
+
+`MANIFESTS` lists the ecosystems and file names known. An entry of any other
+ecosystem is reported as unchecked. Kubernetes and Helm files are not asked for a
+`docker` entry, and `exclude-paths` is not read.
+
 ## Absence is reported, not skipped
 
 A gate nobody added reads exactly like one that passed, so presence is checked
@@ -145,7 +173,9 @@ python3 check-drift.py --repo andornaut/gog    # one named repository
 python3 check-drift.py --all-remote        # audit both public GitHub inventories
 ```
 
-It reads each file through `gh api`, so it needs `gh` authenticated. The `Drift`
+It reads each file through `gh api`, so it needs `gh` authenticated. It reads each
+repository's file tree first and requests only the files the tree does not rule
+out, which keeps a hosted run within the workflow token's rate limit. The `Drift`
 workflow runs it on Mondays at 07:00 UTC, and on a push to `main` touching
 `configs/`, the script, or the workflow itself.
 
