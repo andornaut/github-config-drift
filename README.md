@@ -127,8 +127,8 @@ free to drift and a local run then checks against a version the gate does not us
 CI in every repository must run `prettier --check .`, directly, through an npm
 script or from the files its make targets run. `CHECK_FILES` in `drift/workflows.py`
 lists the files that are read. A commit hook does not count, because it formats
-staged files only and can be skipped. `PRETTIER_EXEMPT` names the repositories whose
-check cannot be followed, each with the reason.
+staged files only and can be skipped. Where a program runs npm scripts from a list
+of names, `PRETTIER_LISTED` gives the program and the script, and both are checked.
 
 A query that failed is neither presence nor absence, and the two are easy to
 confuse: `gh` exits non-zero for a file a repository does not carry and for a call

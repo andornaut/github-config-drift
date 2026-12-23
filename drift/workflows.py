@@ -60,11 +60,10 @@ SHELL_EXEMPT = {
     "andornaut/game-kit",
 }
 
-# Repositories whose Prettier check native_steps() cannot follow.
-PRETTIER_EXEMPT = {
-    # scripts/container-check.ts runs the npm lint scripts from a list of names,
-    # and lint:node is the one that checks formatting.
-    "andornaut/game-kit",
+# Repositories whose CI runs npm scripts from a list of names in a program, which
+# native_steps() cannot follow: the program, and the script that checks formatting.
+PRETTIER_LISTED = {
+    "andornaut/game-kit": ("scripts/container-check.ts", "lint:node"),
 }
 
 # How many repositories a complaint names before it counts them instead. The
@@ -457,13 +456,28 @@ def absent_step_findings(holds, repo, stepped, container_stepped=(), container_s
     return found
 
 
+def listed_prettier(repo):
+    """Whether the program in PRETTIER_LISTED names its script, and that script checks formatting."""
+    if repo.lower() not in PRETTIER_LISTED:
+        return False
+    path, script = PRETTIER_LISTED[repo.lower()]
+    program = github.fetch(repo, path)
+    if program is None or f'"{script}"' not in uncommented(github.decode(program)):
+        return False
+    package = github.fetch(repo, "package.json")
+    if package is None:
+        return False
+    scripts = json.loads(github.decode(package)).get("scripts") or {}
+    return "prettier" in declared_steps(npm_commands(scripts, f"npm run {script}"))
+
+
 def prettier_findings(repo, native):
     """A finding where nothing CI runs checks the whole repository with Prettier.
 
     A commit hook formats staged files only, and can be skipped, so a repository
     with the hook alone is reported.
     """
-    if "prettier" in native or repo.lower() in PRETTIER_EXEMPT:
+    if "prettier" in native or listed_prettier(repo):
         return []
     return [("Prettier check", "CI does not run prettier --check . in this repository")]
 

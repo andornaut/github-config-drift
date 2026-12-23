@@ -417,7 +417,31 @@ class TestPrettierCheck:
         assert [label for label, _ in found] == ["Prettier check"]
         assert workflows.prettier_findings("andornaut/demo", {"prettier"}) == []
 
-    def test_only_the_named_repository_is_exempt(self):
-        exempt = next(iter(workflows.PRETTIER_EXEMPT))
-        assert workflows.prettier_findings(exempt, set()) == []
-        assert workflows.prettier_findings(f"other/{exempt.rsplit('/', 1)[-1]}", set())
+    @pytest.mark.parametrize(
+        ("program", "script", "reported"),
+        [
+            ('for (const script of ["lint:types", "lint:node"]) {}', "prettier --check . && eslint .", False),
+            ('for (const script of ["lint:types"]) {}', "prettier --check .", True),
+            ('// "lint:node"', "prettier --check .", True),
+            ('for (const script of ["lint:node"]) {}', "eslint .", True),
+            ('for (const script of ["lint:node"]) {}', None, True),
+            (None, "prettier --check .", True),
+        ],
+    )
+    def test_a_listed_script_is_followed_from_its_program(self, monkeypatch, program, script, reported):
+        files = {"package.json": json.dumps({"scripts": {"lint:node": script} if script else {}})}
+        if program is not None:
+            files["scripts/container-check.ts"] = program
+        serving(monkeypatch, files)
+        assert bool(workflows.prettier_findings("andornaut/game-kit", set())) is reported
+
+    def test_only_the_named_repository_has_its_program_read(self, monkeypatch):
+        serving(
+            monkeypatch,
+            {
+                "scripts/container-check.ts": '["lint:node"]',
+                "package.json": json.dumps({"scripts": {"lint:node": "prettier --check ."}}),
+            },
+        )
+        assert workflows.prettier_findings("andornaut/game-kit", set()) == []
+        assert workflows.prettier_findings("other/game-kit", set())
