@@ -60,6 +60,13 @@ SHELL_EXEMPT = {
     "andornaut/game-kit",
 }
 
+# Repositories whose Prettier check native_steps() cannot follow.
+PRETTIER_EXEMPT = {
+    # scripts/container-check.ts runs the npm lint scripts from a list of names,
+    # and lint:node is the one that checks formatting.
+    "andornaut/game-kit",
+}
+
 # How many repositories a complaint names before it counts them instead. The
 # outlier is what the reader needs; the majority carrying the right ref is noise.
 NAMED_REPOS = 5
@@ -253,6 +260,74 @@ WORKFLOW_STEPS = (
 )
 
 
+# The Prettier gate, in any spelling a repository uses: the bare command, a path
+# into node_modules or an argument list naming prettier.cjs. It has to cover the
+# whole repository, so a check of named files does not count.
+PRETTIER_CHECK = re.compile(r"\bprettier(?:\.cjs)?[\"']?,?\s+[\"']?--check[\"']?,?\s+[\"']?\.(?![\w/*])")
+
+NPM_RUN = re.compile(r"\bnpm\s+run\s+(?:--?[\w-]+\s+)*([\w:-]+)")
+
+CONTAINER_ROUTE = re.compile(r"tests/|\bstock_|\bmake\s")
+
+# Where a repository keeps the commands its make targets run, in the order they
+# are read. Reading stops once every gate is found.
+CHECK_FILES = (
+    "Makefile",
+    "tests/container/check",
+    "tests/container/check-stock",
+    "tests/container/Dockerfile",
+    "tests/container/markdown",
+    "tests/container/node",
+    "tests/container/python",
+    "tests/container/format",
+    "tests/container/checks",
+    "tests/container/check.mjs",
+    "tests/container/node-check",
+    "tests/native/check",
+    "tests/lint.sh",
+    "scripts/check-local.ts",
+    "scripts/check-source.ts",
+)
+
+
+# Every gate native_steps() can find.
+NATIVE_GATES = {"action-shellcheck", "markdownlint-cli2-action", "prettier"}
+
+
+def uncommented(text):
+    """The text without its comment lines, so a gate named only in one is not credited."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("#", "//")))
+
+
+def declared_steps(text):
+    """Which gates these commands run."""
+    found = set()
+    if re.search(r"\bshellcheck\b", text, re.IGNORECASE):
+        found.add("action-shellcheck")
+    if "markdownlint-cli2" in text:
+        found.add("markdownlint-cli2-action")
+    if PRETTIER_CHECK.search(text):
+        found.add("prettier")
+    return found
+
+
+def npm_commands(scripts, text):
+    """The commands behind every `npm run` in the text, followed through the scripts."""
+    commands = []
+    seen = set()
+    pending = NPM_RUN.findall(text)
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        command = scripts.get(name)
+        if isinstance(command, str):
+            commands.append(command)
+            pending.extend(NPM_RUN.findall(command))
+    return "\n".join(commands)
+
+
 def native_steps(repo, workflows):
     """Discover native lint declarations without source approval registries."""
     commands = []
@@ -262,56 +337,31 @@ def native_steps(repo, workflows):
             continue
         for job in (document.get("jobs") or {}).values():
             commands.extend(step["run"] for step in job.get("steps") or [] if isinstance(step.get("run"), str))
-    text = "\n".join(commands)
+    text = uncommented("\n".join(commands))
+    scripts = None
 
-    def declared():
-        found = set()
-        if re.search(r"\bshellcheck\b", text, re.IGNORECASE):
-            found.add("action-shellcheck")
-        if "markdownlint-cli2" in text:
-            found.add("markdownlint-cli2-action")
+    def carried():
+        """The gates in the text so far, reading package.json once a script is called."""
+        nonlocal scripts
+        found = declared_steps(text)
+        if found == NATIVE_GATES or not NPM_RUN.search(text):
+            return found
+        if scripts is None:
+            content = github.fetch(repo, "package.json")
+            scripts = {} if content is None else json.loads(github.decode(content)).get("scripts") or {}
+        return declared_steps(text + "\n" + npm_commands(scripts, text))
+
+    found = carried()
+    if found == NATIVE_GATES or not CONTAINER_ROUTE.search(text):
         return found
-
-    carried = declared()
-    if len(carried) == 2:
-        return carried
-    npm_run = re.compile(r"\bnpm\s+run\s+([\w:-]+)")
-    pending = npm_run.findall(text)
-    if pending:
-        content = github.fetch(repo, "package.json")
-        if content is not None:
-            scripts = json.loads(github.decode(content)).get("scripts") or {}
-            seen = set()
-            while pending:
-                name = pending.pop()
-                if name in seen:
-                    continue
-                seen.add(name)
-                command = scripts.get(name)
-                if isinstance(command, str):
-                    commands.append(command)
-                    pending.extend(npm_run.findall(command))
-            text = "\n".join(commands)
-            carried = declared()
-    container_route = r"tests/container/|\bstock_|\bmake\s+(?:(?:check|lint)(?:\s|$)|\$\{\{\s*matrix\.)"
-    if len(carried) == 2 or not re.search(container_route, text):
-        return carried
-    for path in (
-        "Makefile",
-        "tests/container/check",
-        "tests/container/check-stock",
-        "tests/container/Dockerfile",
-        "tests/container/markdown",
-        "tests/container/node",
-        "tests/container/python",
-    ):
+    for path in CHECK_FILES:
         content = github.fetch(repo, path)
         if content is not None:
-            text += "\n" + github.decode(content)
-            carried = declared()
-            if len(carried) == 2:
+            text += "\n" + uncommented(github.decode(content))
+            found = carried()
+            if found == NATIVE_GATES:
                 break
-    return carried
+    return found
 
 
 def workflow_findings(name, text, resolve_release=None):
@@ -405,6 +455,17 @@ def absent_step_findings(holds, repo, stepped, container_stepped=(), container_s
     if "markdownlint-cli2-action" in stepped and "markdownlint-cli2-action" in container_stepped:
         found.append(("markdownlint step", "the action step and a container pin are two pins of one tool"))
     return found
+
+
+def prettier_findings(repo, native):
+    """A finding where nothing CI runs checks the whole repository with Prettier.
+
+    A commit hook formats staged files only, and can be skipped, so a repository
+    with the hook alone is reported.
+    """
+    if "prettier" in native or repo.lower() in PRETTIER_EXEMPT:
+        return []
+    return [("Prettier check", "CI does not run prettier --check . in this repository")]
 
 
 def permission_findings(settings):

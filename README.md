@@ -124,6 +124,12 @@ reported, because the action bundles a second copy whose tag is bumped through t
 github-actions ecosystem while the lockfile is bumped through npm, so the two are
 free to drift and a local run then checks against a version the gate does not use.
 
+CI in every repository must run `prettier --check .`, directly, through an npm
+script or from the files its make targets run. `CHECK_FILES` in `drift/workflows.py`
+lists the files that are read. A commit hook does not count, because it formats
+staged files only and can be skipped. `PRETTIER_EXEMPT` names the repositories whose
+check cannot be followed, each with the reason.
+
 A query that failed is neither presence nor absence, and the two are easy to
 confuse: `gh` exits non-zero for a file a repository does not carry and for a call
 that never reached an answer. Read the second as absence and a rate limited run

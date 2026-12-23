@@ -187,6 +187,7 @@ class TestCheck:
                 "markdownlint step",
                 "no markdownlint step in any workflow, and every repository here holds Markdown",
             ),
+            ("Prettier check", "CI does not run prettier --check . in this repository"),
         ]
         # No file is asked for: the tree already says each one is absent, and a
         # request that can only answer 404 spends the workflow token's budget.
@@ -258,7 +259,9 @@ class TestCheck:
                 ".github/workflows/ai-attributions.yml": (canon / "attributions" / "ai-attributions.yml").read_text(),
                 ".github/workflows/test.yml": SOUND.replace(
                     "      - uses: actions/checkout@v7.0.1\n",
-                    "      - uses: actions/checkout@v7.0.1\n" + CANONICAL_STEPS + "\n",
+                    "      - uses: actions/checkout@v7.0.1\n"
+                    + CANONICAL_STEPS
+                    + "\n      - run: npx prettier --check .\n",
                 ),
                 ".github/dependabot.yml": dependabot_yml(("github-actions", "/")),
             },
@@ -287,6 +290,7 @@ class TestCheck:
             ".golangci.yml",
             ".github/workflows/ai-attributions.yml",
             "markdownlint step",
+            "Prettier check",
         ]
         assert "MD013" in found[0][1]
         assert found[1][1] == "no go config, and GitHub reports Go"

@@ -305,6 +305,15 @@ class TestDockerSetupStep:
         assert [label for label, _ in found] == ["Docker setup step (test.yml: release, step 1)"]
 
 
+def serving(monkeypatch, files):
+    """Answer each fetch from `files`, and with nothing for any other path."""
+
+    def fetch(repo, path):
+        return base64.b64encode(files[path].encode()).decode() if path in files else None
+
+    monkeypatch.setattr(github, "fetch", fetch)
+
+
 class TestNativeLintDeclarations:
     def test_direct_native_steps_need_no_repository_profile(self, monkeypatch):
         def unexpected(*args):
@@ -363,3 +372,52 @@ class TestNativeLintDeclarations:
         workflow = TestWorkflowFindings.with_steps("      - run: npm run lint")
         assert workflows.native_steps("example", {"test.yml": workflow}) == {"action-shellcheck"}
         assert calls == ["package.json"]
+
+    def test_flags_before_the_script_name_do_not_hide_the_script(self, monkeypatch):
+        serving(monkeypatch, {"package.json": json.dumps({"scripts": {"lint": "prettier --check ."}})})
+        workflow = TestWorkflowFindings.with_steps("      - run: npm run --silent lint")
+        assert workflows.native_steps("example", {"test.yml": workflow}) == {"prettier"}
+
+    def test_a_script_called_from_a_check_file_is_followed(self, monkeypatch):
+        serving(
+            monkeypatch,
+            {
+                "package.json": json.dumps({"scripts": {"lint": "prettier --check . && eslint ."}}),
+                "tests/container/check": "exec npm run lint\n",
+            },
+        )
+        workflow = TestWorkflowFindings.with_steps("      - run: make lint")
+        assert workflows.native_steps("example", {"test.yml": workflow}) == {"prettier"}
+
+
+class TestPrettierCheck:
+    """Which commands count as checking the whole repository, and the finding without one."""
+
+    @pytest.mark.parametrize(
+        ("command", "counts"),
+        [
+            ("npx --no-install prettier --check .", True),
+            ("/scratch/markdown/node_modules/.bin/prettier --check .", True),
+            ("node node_modules/prettier/bin/prettier.cjs --check .", True),
+            ('node("node_modules/prettier/bin/prettier.cjs", "--check", ".")', True),
+            ("prettier --check . && eslint .", True),
+            ("prettier --check ./docs", False),
+            ("prettier --check README.md", False),
+            ("prettier --write .", False),
+            ("# prettier --check .", False),
+        ],
+    )
+    def test_only_a_check_of_the_whole_repository_counts(self, monkeypatch, command, counts):
+        serving(monkeypatch, {"tests/container/check": command + "\n"})
+        workflow = TestWorkflowFindings.with_steps("      - run: make check")
+        assert ("prettier" in workflows.native_steps("example", {"test.yml": workflow})) is counts
+
+    def test_a_repository_without_the_check_is_reported(self):
+        found = workflows.prettier_findings("andornaut/demo", {"markdownlint-cli2-action"})
+        assert [label for label, _ in found] == ["Prettier check"]
+        assert workflows.prettier_findings("andornaut/demo", {"prettier"}) == []
+
+    def test_only_the_named_repository_is_exempt(self):
+        exempt = next(iter(workflows.PRETTIER_EXEMPT))
+        assert workflows.prettier_findings(exempt, set()) == []
+        assert workflows.prettier_findings(f"other/{exempt.rsplit('/', 1)[-1]}", set())

@@ -116,6 +116,7 @@ def check(repo, uses=None, unread=None):
 
     native = workflows.native_steps(repo, bodies)
     found += workflows.absent_step_findings(holds, repo, stepped, native)
+    found += workflows.prettier_findings(repo, native)
 
     path = "tests/container/stock"
     content = github.fetch(repo, path)
