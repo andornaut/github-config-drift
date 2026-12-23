@@ -48,8 +48,8 @@ jobs:
     uses: ./.github/workflows/test.yml
 
   # There is nothing to compile. The artifact is an archive rather than the
-  # script on its own, because `CANON` resolves `configs/` beside the script and
-  # a lone `check-drift.py` has nothing to compare a repository against. It is
+  # script on its own, because `check-drift.py` imports the `drift` package and
+  # compares a repository against `configs/`, both beside it. It is
   # packed here rather than attached from the release job so that what ships is
   # the tree one job read, not a second checkout of a ref that may have moved.
   build:
@@ -81,8 +81,8 @@ jobs:
           python_image="python:$(cat .python-version)"
           mkdir -p dist
           stock_run "${python_image}" -- sh -ec '
-          python -m py_compile check-drift.py test_check_drift.py
-          exec tar --create --gzip --file - check-drift.py configs
+          python -m py_compile check-drift.py conftest.py drift/*.py test_*.py
+          exec tar --create --gzip --exclude=__pycache__ --file - check-drift.py drift configs
           ' > dist/github-config-drift.tar.gz
           stock_finish
 

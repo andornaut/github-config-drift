@@ -95,7 +95,7 @@ No entry is asked for where there is nothing to maintain:
 - a workspace member whose npm, pnpm or Cargo workspace root is covered
 - a manifest declaring nothing Dependabot updates, such as a `package.json` with
   only peer dependencies or a compose file that only builds
-- files under the directories `UNMAINTAINED` names in `check-drift.py`, and in
+- files under the directories `UNMAINTAINED` names in `drift/dependabot.py`, and in
   submodules
 
 `MANIFESTS` lists the ecosystems and file names known. An entry of any other
@@ -110,7 +110,7 @@ separately from content.
 Language presence comes from `repos/{r}/languages` rather than from a file glob:
 most of the shell scripts here carry no extension, and linguist reads the shebang.
 A repository GitHub reports as holding Shell is expected to carry the ShellCheck
-step at all. `SHELL_EXEMPT` in `check-drift.py` names the repositories that lint
+step at all. `SHELL_EXEMPT` in `drift/workflows.py` names the repositories that lint
 shell some other way, each with the reason. Go and Python are checked the same way,
 from the same languages endpoint: the config is skipped where the language is
 absent and reported where the language is present and the config is not.
@@ -182,6 +182,18 @@ workflow runs it on Mondays at 07:00 UTC, and on a push to `main` touching
 The audit exits 0 when clean, 1 when it finds drift, and 2 when it cannot finish.
 
 ## Developing
+
+`check-drift.py` is the entry point: the command line, and `check()`, which reads
+one repository. The rest is the [`drift/`](./drift) package:
+
+| Module | Owns |
+| --- | --- |
+| `github.py` | reading GitHub through `gh`, and what counts as absent, unreadable or incomplete |
+| `inventory.py` | which repositories a sweep reads |
+| `configs.py` | the canonical files and how a copy is compared with them |
+| `workflows.py` | workflow shape, action pins, canonical steps and token settings |
+| `attribution.py` | the attribution workflow contract |
+| `dependabot.py` | Dependabot coverage |
 
 The [container check contract](./docs/container-checks.md) defines command direction,
 isolation, image choice and ownership. Native commands run directly on the host;

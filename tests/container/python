@@ -22,10 +22,11 @@ if [ "$action" = check ] || [ "$action" = test ]; then
     /scratch/venv/bin/python -m pytest -v -p no:cacheprovider --basetemp=/scratch/pytest
 fi
 if [ "$action" = check ] || [ "$action" = build ]; then
-    python -m py_compile check-drift.py test_check_drift.py
+    python -m py_compile check-drift.py conftest.py drift/*.py test_*.py
     if [ "$action" = build ]; then
-        exec tar --create --gzip --file - check-drift.py configs
+        exec tar --create --gzip --exclude=__pycache__ --file - check-drift.py drift configs
     fi
     mkdir -p dist
-    tar --create --gzip --file dist/github-config-drift.tar.gz check-drift.py configs
+    tar --create --gzip --exclude=__pycache__ --file dist/github-config-drift.tar.gz \
+        check-drift.py drift configs
 fi

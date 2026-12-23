@@ -27,7 +27,7 @@ python3 check-drift.py
 Exit 0 is clean, 1 is drift, 2 is incomplete: re-run, and report it as unknown if it persists.
 [README.md](../../../README.md) states what the sweep compares, what may differ per repository,
 and the `--source-dir`, `--repo` and `--exclude` options. Do not repeat its checks by hand. An
-exemption goes in `check-drift.py` with its reason, not in this file.
+exemption goes in the `drift/` module that applies it, with its reason, not in this file.
 
 The checks below are what the script does not read. It also lists the repositories whose default
 token permissions it could not read: report those as unknown. Use an explicitly requested scope in place of

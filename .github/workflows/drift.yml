@@ -15,6 +15,7 @@ on:
     paths:
       - configs/**
       - check-drift.py
+      - drift/**
       - .github/workflows/drift.yml
   workflow_dispatch:
 
