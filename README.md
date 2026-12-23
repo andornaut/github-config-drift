@@ -208,5 +208,5 @@ Each frozen dependency graph is installed once for its checks.
 make check
 ```
 
-The full gate runs lint, the unit suite and archive packaging. Its artifacts remain
+The full gate runs lint, a Prettier format check, the unit suite and archive packaging. Its artifacts remain
 in scratch. Additional Make targets are project-owned.

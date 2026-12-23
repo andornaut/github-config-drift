@@ -103,6 +103,7 @@ jobs:
           '
           STOCK_NETWORK=bridge stock_run "${markdown_image}" -- sh -ec '
           npm ci --prefix tests/container --ignore-scripts --no-audit --no-fund --maxsockets=1 >&2
+          tests/container/node_modules/.bin/prettier --check .
           exec tests/container/node_modules/.bin/markdownlint-cli2
           '
           stock_readonly "${shellcheck_image}" /bin/shellcheck -x -P SCRIPTDIR \
