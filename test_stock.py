@@ -115,6 +115,7 @@ case "$1" in
    if [[ $1 == --cidfile ]]; then printf '%064d\\n' 0 > "$2"; break; fi
    shift
   done
+  if [[ -n ${FAKE_OUTPUT:-} ]]; then stat -c 'mode during run: %a' "$FAKE_OUTPUT"; fi
   printf 'native payload\\n'
   exit "${FAKE_RESULT:-0}"
   ;;
@@ -217,6 +218,31 @@ def test_explicit_output_directory_is_bound_writable(project, docker):
     )
     assert result.returncode == 0, result.stderr
     assert b"target=/outputs" in log.read_bytes()
+
+
+@pytest.mark.parametrize("status", ["0", "37"], ids=["passing", "failing"])
+def test_output_directory_is_writable_only_during_the_run(project, docker, status):
+    env, _ = docker
+    output = project.parent / "output"
+    output.mkdir()
+    output.chmod(0o750)
+    env |= {"FAKE_OUTPUT": str(output), "FAKE_RESULT": status}
+    result = shell(env, 'stock_begin "$2"; STOCK_OUTPUT_DIR=$4 stock_run "$3" -- true', project, IMAGE, output)
+    assert result.returncode == int(status), result.stderr
+    assert "mode during run: 1777" in result.stdout
+    assert output.stat().st_mode & 0o7777 == 0o750
+
+
+def test_output_directory_mode_is_restored_when_interrupted(project, docker):
+    env, _ = docker
+    output = project.parent / "output"
+    output.mkdir()
+    output.chmod(0o750)
+    script = 'stock_begin "$2"; _stock_open_output "$3"; stat -c "opened: %a" "$3"; kill -TERM $$'
+    result = shell(env, script, project, output)
+    assert result.returncode == 143, result.stderr
+    assert "opened: 1777" in result.stdout
+    assert output.stat().st_mode & 0o7777 == 0o750
 
 
 def test_native_failure_status_is_preserved(project, docker):
