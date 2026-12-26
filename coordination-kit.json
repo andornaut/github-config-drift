@@ -1,9 +1,17 @@
 {
-  "apps": {
+  "projects": {
     "github-config-drift": {
       "path": ".",
       "short": "gh-drift"
     }
   },
-  "schema": 3
+  "schema": 4,
+  "launch": {
+    "mode": "bypass",
+    "harnesses": {
+      "claude": {
+        "remoteControl": true
+      }
+    }
+  }
 }
