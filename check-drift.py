@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from drift import attribution, configs, dependabot, github, inventory, isolation, workflows
+from drift import attribution, configs, dependabot, github, inventory, isolation, ownership, workflows
 
 
 def _byte_finding(repo, path, canon_path, content):
@@ -187,6 +187,7 @@ def main():
     # Buffer the whole sweep: a GhError leaves later repositories unread, so a
     # partial report could be mistaken for a complete one.
     try:
+        directories = []
         if args.repo:
             # A repository named outright is read whatever --exclude says: the
             # exclusions describe the estate sweep, and naming one is a request
@@ -197,7 +198,10 @@ def main():
             if args.all_remote:
                 names = inventory.repositories()
             else:
-                names = inventory.active_repositories(inventory.source_repositories(args.source_dir) - excluded)
+                checkouts = inventory.source_checkouts(args.source_dir)
+                names = inventory.active_repositories(checkouts.keys() - excluded)
+                # Archived repositories and forks too: their checkouts are as hard to delete.
+                directories = [path for name, paths in checkouts.items() if name not in excluded for path in paths]
             names = [name for name in names if name.lower() not in excluded]
             if not names:
                 raise github.GhError("no active repositories match the selected scope")
@@ -213,7 +217,7 @@ def main():
         # cannot show that another follows the same action at a different version,
         # so --repo collects nothing and reports nothing.
         uses = None if args.repo else {}
-        report = []
+        report = ownership.ownership_findings(directories)
         unread = []
         for number, name in enumerate(names, start=1):
             # On stderr, and before the repository is read rather than after: the

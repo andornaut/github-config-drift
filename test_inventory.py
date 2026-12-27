@@ -136,9 +136,7 @@ class TestSourceScope:
 
     def test_all_remote_listing_bypasses_source_discovery(self, monkeypatch, capsys):
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote", "--list-repos"])
-        monkeypatch.setattr(
-            inventory, "source_repositories", raising(AssertionError("hosted mode must not scan locally"))
-        )
+        monkeypatch.setattr(inventory, "source_checkouts", raising(AssertionError("hosted mode must not scan locally")))
 
         listings = {
             "users/andornaut/repos?per_page=100&type=owner": "andornaut/project\nandornaut/tool\n",

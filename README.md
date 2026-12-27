@@ -25,6 +25,12 @@ owners. The public owner listings are available to the workflow's
 `GITHUB_TOKEN`. Local checks can include private repositories visible to the
 current GitHub CLI account.
 
+A sweep of local checkouts also reports the root-owned files in them, which need
+`sudo` to delete. Containers started without `--user` leave such files, and Docker
+creates missing mount directories as root. The scan covers ignored files, and the
+checkouts of archived repositories and forks. `--repo` and `--all-remote` read
+GitHub only and skip it.
+
 `--list-repos` prints the selected names as `OWNER/REPO`. Use that form with
 `--exclude` or `--repo`. A bare name is shorthand for a repository owned by
 `andornaut`. A repository named with `--repo` is read regardless of the exclusions.
@@ -242,6 +248,7 @@ one repository. The rest is the [`drift/`](./drift) package:
 | `github.py`      | reading GitHub through `gh`, and what counts as absent, unreadable or incomplete |
 | `inventory.py`   | which repositories a sweep reads                                                 |
 | `isolation.py`   | the Make isolation standard and compliant ecosystem command routes               |
+| `ownership.py`   | root-owned files in the local checkouts                                          |
 | `configs.py`     | the canonical files and how a copy is compared with them                         |
 | `workflows.py`   | workflow shape, action pins, canonical steps and token settings                  |
 | `attribution.py` | the attribution workflow contract                                                |

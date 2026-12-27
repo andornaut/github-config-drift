@@ -55,8 +55,8 @@ def checkout_origin(git_dir):
     return result.stdout.partition("\0")[0]
 
 
-def source_repositories(source_dir):
-    """Find GitHub origins of the audited owners under a source directory."""
+def source_checkouts(source_dir):
+    """Map each GitHub origin of the audited owners to its checkouts under a source directory."""
     pattern = re.compile(
         r"(?:(?:https?://|ssh://git@|git://)github\.com/|git@github\.com:)"
         r"([a-z0-9-]+/[a-z0-9_.-]+?)(?:\.git)?/?",
@@ -66,7 +66,7 @@ def source_repositories(source_dir):
     def raise_walk_error(error):
         raise error
 
-    names = set()
+    checkouts = {}
     try:
         root = source_dir.expanduser()
         if root.is_symlink():
@@ -84,10 +84,10 @@ def source_repositories(source_dir):
             name = match[1].lower()
             if name.partition("/")[0] not in OWNERS:
                 continue
-            names.add(name)
+            checkouts.setdefault(name, []).append(directory)
     except (OSError, RuntimeError) as error:
         raise github.GhError(f"cannot scan source directory {source_dir}: {error}") from error
-    return names
+    return checkouts
 
 
 def active_repositories(origins):

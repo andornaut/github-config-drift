@@ -208,7 +208,7 @@ class TestCliBoundary:
     @staticmethod
     def run(monkeypatch, error):
         monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--source-dir", "unused"])
-        monkeypatch.setattr(inventory, "source_repositories", raising(error))
+        monkeypatch.setattr(inventory, "source_checkouts", raising(error))
         runpy.run_path(cd.__file__, run_name="__main__")
 
     def test_an_unexpected_exception_prints_a_traceback_and_exits_2(self, monkeypatch, capsys):
