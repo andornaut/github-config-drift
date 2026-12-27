@@ -25,7 +25,8 @@ from drift import attribution, configs, dependabot, github, inventory, isolation
 def _byte_finding(repo, path, canon_path, content):
     """The finding for one fetched file compared byte for byte, or None."""
     canon_text = (configs.CANON / canon_path).read_text()
-    diff = configs.compare_bytes(canon_text, github.decode(repo, path, content))
+    allowed_addition = configs.STOCK_HELPER_ADDITIONS.get(repo.lower()) if path == "tests/container/stock" else None
+    diff = configs.compare_bytes(canon_text, github.decode(repo, path, content), allowed_addition)
     return (path, diff) if diff else None
 
 

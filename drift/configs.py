@@ -152,8 +152,30 @@ def compare_structured(name, canon_text, repo_text, loader, locals_):
     return _compare_trees(name, loader(canon_text), loader(repo_text), locals_)
 
 
-def compare_bytes(canon_text, repo_text):
-    if canon_text == repo_text:
+# pi-roam-pi-sync also excludes Pi Roam and MCP authentication files from the
+# stock source copy. This exact LF-terminated line is its only additive
+# stock-helper exception; every other byte remains compared.
+STOCK_HELPER_ADDITIONS = {
+    "andornaut/pi-roam-pi-sync": ("        auth.json|*/auth.json|mcp-auth.json|*/mcp-auth.json) return 0 ;;\n"),
+}
+
+
+def _only_added_line(canon_text, repo_text, addition):
+    """Whether repo_text adds exactly one whole, exact line to canon_text."""
+    canon_lines = canon_text.splitlines(keepends=True)
+    repo_lines = repo_text.splitlines(keepends=True)
+    if len(repo_lines) != len(canon_lines) + 1 or repo_lines.count(addition) != 1:
+        return False
+    return any(
+        line == addition and repo_lines[:index] + repo_lines[index + 1 :] == canon_lines
+        for index, line in enumerate(repo_lines)
+    )
+
+
+def compare_bytes(canon_text, repo_text, allowed_addition=None):
+    if canon_text == repo_text or (
+        allowed_addition is not None and _only_added_line(canon_text, repo_text, allowed_addition)
+    ):
         return None
     return "\n".join(
         difflib.unified_diff(canon_text.splitlines(), repo_text.splitlines(), "canon", "repository", lineterm="")

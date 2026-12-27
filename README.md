@@ -72,9 +72,17 @@ Where the copies are meant to differ, they differ in named places:
 The sweep skips those and compares the rest.
 
 A repository that carries `tests/container/stock` uses the canonical stock
-container helper byte for byte. A repository that needs different limits sets
-`CHECK_MEMORY`, `CHECK_CPUS`, `CHECK_NOFILE` or `CHECK_TIMEOUT_SECONDS` rather
-than editing its copy.
+container helper byte for byte, with one additive exception:
+`andornaut/pi-roam-pi-sync` may add only this line, including its LF line
+ending, to exclude Pi Roam and MCP authentication files:
+
+```text
+        auth.json|*/auth.json|mcp-auth.json|*/mcp-auth.json) return 0 ;;
+```
+
+Duplicate additions, deletions and every other byte difference remain drift. A
+repository that needs different limits sets `CHECK_MEMORY`, `CHECK_CPUS`,
+`CHECK_NOFILE` or `CHECK_TIMEOUT_SECONDS` rather than editing its copy.
 
 ## Workflow shape
 

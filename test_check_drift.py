@@ -583,6 +583,41 @@ class TestCheck:
         if drift:
             assert "--cpus 4" in differences[0]
 
+    @pytest.mark.parametrize(
+        ("repo", "mutation", "drift"),
+        [
+            ("andornaut/pi-roam-pi-sync", "exact", False),
+            ("andornaut/pi-roam-pi-sync", "duplicate", True),
+            ("andornaut/pi-roam-pi-sync", "deletion", True),
+            ("andornaut/pi-roam-pi-sync", "changed", True),
+            ("andornaut/pi-roam-pi-sync", "crlf", True),
+            ("andornaut/pi-roam-pi-sync", "unterminated", True),
+            ("andornaut/pi-roam-pi-sync", "other", True),
+            ("andornaut/demo", "exact", True),
+        ],
+    )
+    def test_stock_helper_allows_only_the_named_credential_addition(self, monkeypatch, repo, mutation, drift):
+        path = "tests/container/stock"
+        canon = (configs.CANON / "container" / "stock").read_text()
+        addition = "        auth.json|*/auth.json|mcp-auth.json|*/mcp-auth.json) return 0 ;;\n"
+        anchor = (
+            "        credentials|credentials.*|*/credentials|*/credentials.*|"
+            "*.pem|*.key|*.crt|*.cer|*.p12|*.pfx|*.age|*.gpg|*.sops.*) return 0 ;;\n"
+        )
+        added = canon.replace(anchor, anchor + addition, 1)
+        texts = {
+            "exact": added,
+            "duplicate": canon.replace(anchor, anchor + addition * 2, 1),
+            "deletion": added.replace(anchor, "", 1),
+            "changed": canon.replace(anchor, anchor + addition.replace("return 0", "return 1"), 1),
+            "crlf": canon.replace(anchor, anchor + addition.replace("\n", "\r\n"), 1),
+            "unterminated": canon.replace(anchor, anchor + addition[:-1], 1),
+            "other": added.replace('--cpus "${cpus}"', "--cpus 4", 1),
+        }
+        found, _ = self.run(monkeypatch, {path: texts[mutation]}, repo=repo)
+        differences = [diff for label, diff in found if label == path]
+        assert bool(differences) is drift
+
     def test_a_repository_matching_canon_reports_nothing_and_tallies_its_actions(self, monkeypatch):
         canon = Path(__file__).parent / "configs"
         uses = {}
