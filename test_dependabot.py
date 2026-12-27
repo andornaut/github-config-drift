@@ -2,7 +2,7 @@
 
 import pytest
 
-from drift import dependabot
+from drift import dependabot, github
 from test_support import dependabot_yml
 
 
@@ -175,3 +175,38 @@ class TestDependabotCoverage:
     def test_a_docker_entry_over_kubernetes_yaml_has_its_manifest(self):
         files = {"k8s/pod.yaml": "apiVersion: v1\nkind: Pod\n", "other/a.yaml": "a: 1\n"}
         assert coverage(files, ("docker", ["/k8s", "/other"])) == ["the docker entry for /other has no manifest"]
+
+
+class TestContentBoundaries:
+    def test_malformed_dependabot_yaml_names_its_path_and_cause(self):
+        files = {".github/dependabot.yml": "updates: [\n"}
+        with pytest.raises(github.ContentError) as caught:
+            dependabot.dependabot_findings(files.__getitem__, list(files))
+        assert caught.value.path == ".github/dependabot.yml"
+        assert "ParserError" in caught.value.cause
+
+    def test_a_non_mapping_package_manifest_names_its_path(self):
+        with pytest.raises(github.ContentError) as caught:
+            dependabot.has_nothing_to_update("package.json", "[]")
+        assert caught.value.path == "package.json"
+        assert caught.value.cause == "expected a mapping"
+
+    def test_a_wrong_pyproject_shape_names_its_path_and_field(self):
+        with pytest.raises(github.ContentError) as caught:
+            dependabot.has_nothing_to_update("pyproject.toml", "project = []\n")
+        assert caught.value.path == "pyproject.toml"
+        assert caught.value.cause == "project must be a mapping"
+
+    def test_a_wrong_workspace_shape_names_its_path_and_field(self):
+        files = {"package.json": '{"workspaces": 1}', "a/package.json": DEPENDS}
+        with pytest.raises(github.ContentError) as caught:
+            coverage(files, ("npm", "/"))
+        assert caught.value.path == "package.json"
+        assert caught.value.cause == "workspaces must be a list or a mapping"
+
+    def test_a_wrong_update_shape_preserves_its_path_and_field(self):
+        files = {".github/dependabot.yml": 'updates:\n  - package-ecosystem: []\n    directory: "/"\n'}
+        with pytest.raises(github.ContentError) as caught:
+            coverage(files)
+        assert caught.value.path == ".github/dependabot.yml"
+        assert caught.value.cause == "package-ecosystem must be a name"

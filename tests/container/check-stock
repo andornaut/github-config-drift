@@ -4,14 +4,9 @@ checkout=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 # shellcheck source=tests/container/stock
 source "${checkout}/tests/container/stock"
 action=${1:-check}
-case "${action}" in check|lint|test|build) ;; *) printf 'Unknown check: %s\n' "${action}" >&2; exit 2 ;; esac
+case "${action}" in check|lint|test) ;; *) printf 'Unknown check: %s\n' "${action}" >&2; exit 2 ;; esac
 stock_begin "${checkout}"
-if [[ ${action} == build ]]; then
-    mkdir -p "${checkout}/dist"
-    stock_run "${PYTHON_IMAGE}" -- sh tests/container/python build > "${checkout}/dist/github-config-drift.tar.gz"
-else
-    STOCK_NETWORK=bridge stock_run "${PYTHON_IMAGE}" -- sh tests/container/python "${action}"
-fi
+STOCK_NETWORK=bridge stock_run "${PYTHON_IMAGE}" -- sh tests/container/python "${action}"
 if [[ ${action} == check || ${action} == lint ]]; then
     STOCK_NETWORK=bridge stock_run "${MARKDOWN_IMAGE}" -- sh tests/container/markdown
     stock_readonly "${SHELLCHECK_IMAGE}" /bin/shellcheck -x -P SCRIPTDIR \

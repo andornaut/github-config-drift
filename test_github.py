@@ -42,10 +42,36 @@ class TestGhDistinguishesAbsenceFromFailure:
         monkeypatch.setattr(github.time, "sleep", lambda _: None)
         assert github.gh("api", "whatever") == "Go\n"
 
+    def test_a_timeout_is_retried_and_then_names_the_request_and_limit(self, monkeypatch):
+        run = run_returning(
+            github.subprocess.TimeoutExpired("gh", 60),
+            github.subprocess.TimeoutExpired("gh", 60),
+            github.subprocess.TimeoutExpired("gh", 60),
+        )
+        sleeps = []
+        monkeypatch.setattr(github.subprocess, "run", run)
+        monkeypatch.setattr(github.time, "sleep", sleeps.append)
+
+        with pytest.raises(github.GhError, match=r"gh api whatever: 60-second timeout"):
+            github.gh("api", "whatever")
+
+        assert len(run.calls) == github.ATTEMPTS
+        assert [kwargs["timeout"] for kwargs in run.kwargs] == [60] * github.ATTEMPTS
+        assert sleeps == [1, 2]
+
+    def test_a_timeout_can_retry_into_a_successful_answer(self, monkeypatch):
+        run = run_returning(github.subprocess.TimeoutExpired("gh", 60), StubResult(0, "Go\n"))
+        sleeps = []
+        monkeypatch.setattr(github.subprocess, "run", run)
+        monkeypatch.setattr(github.time, "sleep", sleeps.append)
+
+        assert github.gh("api", "whatever") == "Go\n"
+        assert len(run.calls) == 2
+        assert [kwargs["timeout"] for kwargs in run.kwargs] == [60, 60]
+        assert sleeps == [1]
+
 
 class TestAFailedQueryCannotReduceTheSweep:
-    """The three call sites where a quiet failure used to skip a check."""
-
     def test_holds_language_raises_rather_than_reporting_the_language_absent(self, monkeypatch):
         monkeypatch.setattr(github.subprocess, "run", run_returning(StubResult(1, "", "HTTP 403: rate limit exceeded")))
         monkeypatch.setattr(github.time, "sleep", lambda _: None)
@@ -80,6 +106,21 @@ class TestNamesAreReadOneToALine:
         assert github.workflow_names("whatever") == ["my workflow.yml"]
 
 
+class TestContentEnvelope:
+    def test_invalid_base64_is_an_api_protocol_error(self):
+        with pytest.raises(github.GhError, match=r"invalid base64 content envelope for o/r: README.md"):
+            github.decode("o/r", "README.md", "not base64!")
+
+    def test_invalid_utf8_is_a_path_aware_content_error(self):
+        with pytest.raises(github.ContentError) as caught:
+            github.decode("o/r", "README.md", "/w==")
+        assert caught.value.path == "README.md"
+        assert "invalid UTF-8" in caught.value.cause
+
+    def test_base64_envelope_whitespace_is_accepted(self):
+        assert github.decode("o/r", "README.md", "aGVs\nbG8=\n") == "hello"
+
+
 class TestTokenSettings:
     @pytest.mark.parametrize(
         "stderr",
@@ -110,6 +151,12 @@ class TestTokenSettings:
     def test_readable_settings_are_returned(self, monkeypatch):
         monkeypatch.setattr(github.subprocess, "run", run_returning(StubResult(stdout=json.dumps(READ_ONLY))))
         assert github.workflow_permissions("a/b") == READ_ONLY
+
+    @pytest.mark.parametrize("answer", ["{", "[]", '{"default_workflow_permissions": "read"}'])
+    def test_malformed_settings_are_api_protocol_errors(self, monkeypatch, answer):
+        monkeypatch.setattr(github, "gh", lambda *args, **kwargs: answer)
+        with pytest.raises(github.GhError, match="invalid workflow permissions for a/b"):
+            github.workflow_permissions("a/b")
 
 
 class TestTreePaths:
@@ -173,6 +220,19 @@ class TestTreePaths:
     def test_a_tree_that_cannot_be_read_whole_is_unknown(self, monkeypatch, body):
         self.answer(monkeypatch, body)
         with pytest.raises(github.GhError):
+            github.tree_paths("o/r")
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "[]",
+            '{"truncated": false, "tree": {}}',
+            '{"truncated": false, "tree": [null]}',
+        ],
+    )
+    def test_invalid_tree_envelope_shapes_are_protocol_errors(self, monkeypatch, body):
+        self.answer(monkeypatch, body)
+        with pytest.raises(github.GhError, match="invalid file tree for o/r"):
             github.tree_paths("o/r")
 
 

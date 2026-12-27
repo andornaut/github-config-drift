@@ -1,36 +1,45 @@
 #!/usr/bin/env python3
-"""Report where a repository's lint config has drifted from the canonical one.
+"""Report canonical configuration drift across GitHub repositories.
 
-None of these tools can inherit a config from elsewhere, so every repository
-carries a copy and copies drift. This reads each copy through `gh api`, compares
-it with configs/, and prints what differs.
+Reads each repository through `gh api`, compares shared configuration with
+`configs/`, checks required gates, and prints findings rather than repairing
+them. Drift runs both ways: a repository can be behind or ahead of canon, so the
+diff informs which side should move.
 
-It reports rather than repairs. Drift runs both ways: a repository can fall
-behind, and it can also be ahead, having reached a stricter position on its own,
-which is worth adopting rather than reverting. Deciding which is which needs the
-diff, so the diff is what this prints.
-
-Exits 1 when anything has drifted, 0 when nothing has, and 2 when the sweep
-could not be completed. That third state exists because a query that failed and
-a gate nobody added both read as absence otherwise, and only one of them is an
-answer.
+Exits 0 when clean, 1 when drift is found, and 2 when the sweep is incomplete.
+A failed query must not read as an absent file or gate.
 """
 
 import argparse
-import binascii
 import json
 import sys
 import tomllib
+import traceback
 from pathlib import Path
 
 import yaml
 
-from drift import attribution, configs, dependabot, github, inventory, workflows
+from drift import attribution, configs, dependabot, github, inventory, isolation, workflows
 
-# A file no parser can read is drift rather than a crash. Left to raise, it ends
-# the run with a traceback and exit 1, which is the code for drift found: the
-# reader cannot tell a repository with a broken file from one with a drifted one.
-UNREADABLE = (yaml.YAMLError, tomllib.TOMLDecodeError, json.JSONDecodeError, binascii.Error, UnicodeDecodeError)
+
+def _byte_finding(repo, path, canon_path, content):
+    """The finding for one fetched file compared byte for byte, or None."""
+    canon_text = (configs.CANON / canon_path).read_text()
+    diff = configs.compare_bytes(canon_text, github.decode(repo, path, content))
+    return (path, diff) if diff else None
+
+
+def _dependabot_coverage(repo):
+    """Dependabot findings for one repository, reading only its file blobs."""
+    files = [path for path, kind in github.tree_paths(repo).items() if kind == "blob"]
+
+    def read(path):
+        content = github.fetch(repo, path)
+        if content is None:
+            raise github.GhError(f"{repo}: {path} is in the file tree but could not be read")
+        return github.decode(repo, path, content)
+
+    return dependabot.dependabot_findings(read, files)
 
 
 def check(repo, uses=None, unread=None):
@@ -57,24 +66,24 @@ def check(repo, uses=None, unread=None):
             continue
         present.add(label)
         canon_text = (configs.CANON / label / canon_name).read_text()
-        found += configs.config_findings(loader, locals_, label, path, canon_text, github.decode(content))
+        found += configs.config_findings(loader, locals_, label, path, canon_text, github.decode(repo, path, content))
 
     found += configs.absent_config_findings(holds, present)
 
     content = github.fetch(repo, "eslint.config.base.mjs")
     if content is not None:
-        canon_text = (configs.CANON / "javascript" / "eslint.config.base.mjs").read_text()
-        diff = configs.compare_bytes(canon_text, github.decode(content))
-        if diff:
-            found.append(("eslint.config.base.mjs", diff))
+        finding = _byte_finding(repo, "eslint.config.base.mjs", "javascript/eslint.config.base.mjs", content)
+        if finding:
+            found.append(finding)
 
     content = github.fetch(repo, ".lintstagedrc")
     if content is not None:
         canon = configs.prettier_entries(json.loads((configs.CANON / "javascript" / "lintstagedrc").read_text()))
-        theirs = configs.prettier_entries(json.loads(github.decode(content)))
+        text = github.decode(repo, ".lintstagedrc", content)
+        theirs = configs.prettier_entries(github.parse_mapping(".lintstagedrc", text, json.loads))
         if canon != theirs:
             found.append((".lintstagedrc", configs.diff_trees(canon, theirs)))
-    elif configs.expects_formatting_hooks(github.fetch(repo, "package.json")):
+    elif configs.expects_formatting_hooks(repo, github.fetch(repo, "package.json")):
         # Reported rather than skipped, on the reasoning the step checks share:
         # a repository that never added the hook reads exactly like one whose
         # hook matched.
@@ -82,27 +91,27 @@ def check(repo, uses=None, unread=None):
 
     content = github.fetch(repo, ".husky/pre-commit")
     if content is not None:
-        canon_text = (configs.CANON / "javascript" / "husky-pre-commit").read_text()
-        diff = configs.compare_bytes(canon_text, github.decode(content))
-        if diff:
-            found.append((".husky/pre-commit", diff))
-    elif configs.expects_formatting_hooks(github.fetch(repo, "package.json")):
+        finding = _byte_finding(repo, ".husky/pre-commit", "javascript/husky-pre-commit", content)
+        if finding:
+            found.append(finding)
+    elif configs.expects_formatting_hooks(repo, github.fetch(repo, "package.json")):
         found.append((".husky/pre-commit", "no commit hook, and the repository has a package.json"))
 
-    # Keep this fetch in its existing position. A call-only helper is validated
-    # after its caller bodies arrive, without fetching any workflow twice more.
+    # Fetch the helper before listing workflows. Graph validation needs its body
+    # alongside every caller body, and gh() answers the listing's repeated fetch
+    # from cache.
     attribution_index = len(found)
     bodies = {}
     content = github.fetch(repo, ".github/workflows/ai-attributions.yml")
     if content is not None:
-        bodies["ai-attributions.yml"] = github.decode(content)
+        bodies["ai-attributions.yml"] = github.decode(repo, ".github/workflows/ai-attributions.yml", content)
 
     stepped = set()
     for name in github.workflow_names(repo):
         content = github.fetch(repo, f".github/workflows/{name}")
         if content is None:
             continue
-        text = github.decode(content)
+        text = github.decode(repo, f".github/workflows/{name}", content)
         bodies[name] = text
         rows, carried = workflows.workflow_findings(name, text, workflows.action_release_commit)
         found += rows
@@ -114,27 +123,19 @@ def check(repo, uses=None, unread=None):
     canon_text = (configs.CANON / "attributions" / "ai-attributions.yml").read_text()
     found[attribution_index:attribution_index] = attribution.attribution_findings(canon_text, bodies)
 
-    native = workflows.native_steps(repo, bodies)
+    native = workflows.native_steps(repo, bodies, for_standard=True)
+    found += isolation.apply_standard(repo, native)
     found += workflows.absent_step_findings(holds, repo, stepped, native)
     found += workflows.prettier_findings(repo, native)
 
     path = "tests/container/stock"
     content = github.fetch(repo, path)
     if content is not None:
-        canon_text = (configs.CANON / "container" / "stock").read_text()
-        diff = configs.compare_bytes(canon_text, github.decode(content))
-        if diff:
-            found.append((path, diff))
+        finding = _byte_finding(repo, path, "container/stock", content)
+        if finding:
+            found.append(finding)
 
-    files = [path for path, kind in github.tree_paths(repo).items() if kind == "blob"]
-
-    def read(path):
-        content = github.fetch(repo, path)
-        if content is None:
-            raise github.GhError(f"{repo}: {path} is in the file tree but could not be read")
-        return github.decode(content)
-
-    found += dependabot.dependabot_findings(read, files)
+    found += _dependabot_coverage(repo)
 
     settings = github.workflow_permissions(repo)
     if settings is not None:
@@ -145,11 +146,16 @@ def check(repo, uses=None, unread=None):
     return found
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def _parse_args():
+    parser = argparse.ArgumentParser(
+        description="Report canonical configuration drift across GitHub repositories.",
+        epilog="Exit 0 when clean, 1 when drift is found, and 2 when the sweep is incomplete.",
+    )
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument(
-        "--repo", type=inventory.qualified_repo, help="check one repo (OWNER/NAME or bare @andornaut name)"
+        "--repo",
+        type=inventory.qualified_repo,
+        help="check one repo (OWNER/NAME, or NAME for andornaut/NAME)",
     )
     scope.add_argument(
         "--source-dir",
@@ -170,16 +176,16 @@ def main():
         action="append",
         default=[],
         metavar="REPO",
-        help="drop a repository from the sweep, repeatable. --repo names one outright and is not filtered",
+        help="omit a repository from the sweep; repeatable (ignored with --repo)",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    # The whole sweep, not each repository: a failure part way through leaves the
-    # repositories after it unread, so the run has no clean result to report.
-    # Collected rather than printed as it is found, so that a run which cannot be
-    # completed prints nothing at all. Half a report reads as a whole one: the
-    # repositories after the failure are unread, and a reader has no way to tell
-    # which half is missing.
+
+def main():
+    args = _parse_args()
+
+    # Buffer the whole sweep: a GhError leaves later repositories unread, so a
+    # partial report could be mistaken for a complete one.
     try:
         if args.repo:
             # A repository named outright is read whatever --exclude says: the
@@ -217,8 +223,8 @@ def main():
             print(f"[{number}/{len(names)}] {name}", file=sys.stderr)
             try:
                 rows = check(name, uses, unread)
-            except UNREADABLE as err:
-                rows = [("unreadable file", f"{type(err).__name__}: {err}")]
+            except github.ContentError as err:
+                rows = [(err.path, err.cause)]
             report += [(f"{name}: {label}", diff) for label, diff in rows]
         report += workflows.pinning(uses or {})
     except github.GhError as err:
@@ -230,9 +236,8 @@ def main():
         print(body)
 
     if report:
-        print(f"\n{len(report)} finding(s). Where one is a difference from configs/, read the diff")
-        print("before deciding which side moves: a repository ahead of canon is worth adopting,")
-        print("not reverting.")
+        print(f"\n{len(report)} finding(s). For a finding with a diff, read it before deciding which side moves.")
+        print("A repository ahead of canon may be worth adopting rather than reverting.")
     else:
         print(f"{len(names)} repositories checked, no drift.")
     # Said on every run it applies to, clean or not: a setting nobody could read
@@ -244,4 +249,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        exit_code = main()
+    except Exception:  # noqa: BLE001 - ordinary failures only; BaseException keeps its normal behavior
+        traceback.print_exc()
+        exit_code = 2
+    sys.exit(exit_code)

@@ -51,18 +51,7 @@ jobs:
           version: v29.10.2
 
       - name: Run test
-        shell: bash
-        run: |
-          set -euo pipefail
-          source tests/container/stock
-          stock_begin "$PWD"
-          python_image="python:$(cat .python-version)"
-          STOCK_NETWORK=bridge stock_run "${python_image}" -- sh -ec '
-          python -m venv /scratch/venv >&2
-          /scratch/venv/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt >&2
-          exec /scratch/venv/bin/python -m pytest -v -p no:cacheprovider --basetemp=/scratch/pytest
-          '
-          stock_finish
+        run: make test
 
   lint:
     name: Lint
@@ -81,32 +70,4 @@ jobs:
           version: v29.10.2
 
       - name: Run lint
-        shell: bash
-        run: |
-          set -euo pipefail
-          source tests/container/stock
-          stock_begin "$PWD"
-          python_image="python:$(cat .python-version)"
-          markdown_image=node:24.24.0
-          shellcheck_image=koalaman/shellcheck:v0.12.0
-          STOCK_NETWORK=bridge stock_run "${python_image}" -- sh -ec '
-          for script in tests/container/stock tests/container/check-stock; do
-              bash -n "$script"
-          done
-          for script in tests/container/python tests/container/markdown; do
-              sh -n "$script"
-          done
-          python -m venv /scratch/venv >&2
-          /scratch/venv/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt >&2
-          /scratch/venv/bin/ruff check .
-          /scratch/venv/bin/ruff format --check .
-          '
-          STOCK_NETWORK=bridge stock_run "${markdown_image}" -- sh -ec '
-          npm ci --prefix tests/container --ignore-scripts --no-audit --no-fund --maxsockets=1 >&2
-          tests/container/node_modules/.bin/prettier --check .
-          exec tests/container/node_modules/.bin/markdownlint-cli2
-          '
-          stock_readonly "${shellcheck_image}" /bin/shellcheck -x -P SCRIPTDIR \
-              tests/container/stock tests/container/check-stock \
-              tests/container/python tests/container/markdown
-          stock_finish
+        run: make lint

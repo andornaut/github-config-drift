@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from drift import configs
+from drift import configs, github
 
 CANON = """
 ignores:
@@ -131,7 +131,7 @@ class TestPrettierEntries:
 
 
 class TestLocalRules:
-    """A govet or tparallel exclusion is a repository's own; every other rule is compared."""
+    """Govet and tparallel names are dropped; shared linters in mixed rules remain compared."""
 
     def test_the_rules_a_repository_marks_as_its_own_are_dropped(self):
         tree = {
@@ -149,6 +149,23 @@ class TestLocalRules:
         assert configs.local_rules(tree)["linters"]["exclusions"]["rules"] == [
             {"linters": ["errcheck"], "path": "z.go"},
             {"path": "w.go"},
+        ]
+
+    def test_a_mixed_rule_keeps_shared_linters_while_local_and_empty_rules_keep_their_behavior(self):
+        tree = {
+            "linters": {
+                "exclusions": {
+                    "rules": [
+                        {"linters": ["govet", "errcheck"], "path": "mixed.go"},
+                        {"linters": ["govet", "tparallel"], "path": "local.go"},
+                        {"linters": [], "path": "empty.go"},
+                    ]
+                }
+            }
+        }
+        assert configs.local_rules(tree)["linters"]["exclusions"]["rules"] == [
+            {"linters": ["errcheck"], "path": "mixed.go"},
+            {"linters": [], "path": "empty.go"},
         ]
 
 
@@ -204,6 +221,52 @@ class TestConfigFindings:
         theirs = "config:\n  MD013: false\n"
         found = configs.config_findings(yaml.safe_load, configs.MARKDOWN_LOCAL, "go", ".golangci.yml", CANON, theirs)
         assert found == []
+
+
+class TestConfigContentBoundaries:
+    def test_a_non_mapping_repository_config_names_its_path(self):
+        with pytest.raises(github.ContentError) as caught:
+            configs.config_findings(yaml.safe_load, configs.GO_LOCAL, "go", ".golangci.yml", NO_GO_RULES, "[]")
+        assert caught.value.path == ".golangci.yml"
+        assert caught.value.cause == "expected a mapping"
+
+    @pytest.mark.parametrize(
+        ("text", "cause"),
+        [
+            ("linters: []\n", "linters must be a mapping"),
+            ("linters:\n  exclusions:\n    rules: {}\n", "linters.exclusions.rules must be a list"),
+            (
+                "linters:\n  exclusions:\n    rules:\n      - linters: govet\n",
+                "each Go exclusion rule's linters must be a list of names",
+            ),
+        ],
+    )
+    def test_wrong_nested_go_shapes_are_content_errors(self, text, cause):
+        with pytest.raises(github.ContentError) as caught:
+            configs.config_findings(yaml.safe_load, configs.GO_LOCAL, "go", ".golangci.yml", NO_GO_RULES, text)
+        assert caught.value.path == ".golangci.yml"
+        assert caught.value.cause == cause
+
+    def test_a_markdown_ignore_shape_is_a_content_error(self):
+        with pytest.raises(github.ContentError) as caught:
+            configs.config_findings(
+                yaml.safe_load,
+                configs.MARKDOWN_LOCAL,
+                "markdown",
+                ".markdownlint-cli2.yaml",
+                CANON,
+                "ignores: {}\n",
+            )
+        assert caught.value.path == ".markdownlint-cli2.yaml"
+        assert caught.value.cause == "ignores must be a list of patterns"
+
+    def test_a_config_parser_failure_names_its_path_and_cause(self):
+        with pytest.raises(github.ContentError) as caught:
+            configs.config_findings(
+                yaml.safe_load, configs.GO_LOCAL, "go", ".golangci.yml", NO_GO_RULES, "linters: [\n"
+            )
+        assert caught.value.path == ".golangci.yml"
+        assert "ParserError" in caught.value.cause
 
 
 class TestAbsentConfigFindings:

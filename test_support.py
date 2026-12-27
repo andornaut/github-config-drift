@@ -2,12 +2,13 @@
 
 import base64
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
 import yaml
 
-from drift import github
+from drift import github, workflows
 
 # The entry point is loaded by path: its name is not a Python identifier.
 module_path = Path(__file__).parent / "check-drift.py"
@@ -36,15 +37,21 @@ class StubResult:
 
 
 def run_returning(*results):
-    """A subprocess.run stub that answers with each result in turn."""
+    """A subprocess.run stub that answers or raises with each result in turn."""
     queue = list(results)
     calls = []
+    kwargs_received = []
 
     def run(args, **kwargs):
         calls.append(args)
-        return queue.pop(0) if len(queue) > 1 else queue[0]
+        kwargs_received.append(kwargs)
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     run.calls = calls
+    run.kwargs = kwargs_received
     return run
 
 
@@ -65,6 +72,157 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 """
+
+STEPPED = """
+name: Test
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          severity: error
+  build:
+    runs-on: ubuntu-latest
+"""
+
+DIRECT_CONTAINER_ROUTE = """\
+shellcheck scripts/*.sh
+npm ci --prefix tests/container --ignore-scripts --no-audit
+tests/container/node_modules/.bin/prettier --check .
+exec tests/container/node_modules/.bin/markdownlint-cli2
+"""
+
+SCRATCH_CONTAINER_ROUTE = """\
+shellcheck scripts/*.sh
+mkdir -p /scratch/markdown
+cp tests/container/package.json tests/container/package-lock.json /scratch/markdown/
+npm ci --prefix /scratch/markdown --ignore-scripts --no-audit
+/scratch/markdown/node_modules/.bin/prettier --check .
+exec /scratch/markdown/node_modules/.bin/markdownlint-cli2
+"""
+
+GAME_KIT_LOOP = """\
+for (const script of ["lint:types", "lint:node", "lint:markdown"]) {
+  run("npm", ["run", script]);
+}
+"""
+
+ASSIGNMENT_PATH_MAKEFILE = """\
+DOCKER_RUN := docker run \\
+\t--mount type=bind,src="$$snapshot",dst=/source,readonly \\
+"""
+
+SHELL_CASE_PATTERN = """\
+case "$path" in
+            */AGENTS.md|*/CLAUDE.md|*/GEMINI.md) continue ;;
+esac
+"""
+
+DOCKERFILE_GLOB = """\
+RUN rm -rf /var/lib/apt/lists/* \\
+    && true
+"""
+
+STATEZERO_RELEASE_GLOB = """\
+cp "${output_directory}"/*.tgz "${RUNNER_TEMP}/npm-package/"
+"""
+
+EXPANSION_RELEASE_GLOB = """\
+cp ${output_directory}/*.tgz "${RUNNER_TEMP}/npm-package/"
+"""
+
+COMMAND_SUBSTITUTION_RELEASE_GLOB = """\
+cp $(dirname "$0")/*.tgz "${RUNNER_TEMP}/npm-package/"
+"""
+
+SHELL_GLOB_PREFIXES = (SHELL_CASE_PATTERN, DOCKERFILE_GLOB)
+QUOTED_GLOB_PREFIXES = (STATEZERO_RELEASE_GLOB, EXPANSION_RELEASE_GLOB, COMMAND_SUBSTITUTION_RELEASE_GLOB)
+
+NATIVE_GATES_SOURCE = """\
+shellcheck scripts/*.sh
+markdownlint-cli2
+prettier --check .
+"""
+
+SHELLCHECK_COMMAND = """\
+stock_readonly "${shellcheck_image}" /bin/shellcheck -x -P SCRIPTDIR \\
+"""
+LATER_SHELL_EVIDENCE = SHELLCHECK_COMMAND + "make test\n"
+QUOTED_BLOCK_COMMENT_SOURCES = (
+    '"a"/*\n' + NATIVE_GATES_SOURCE + "*/\n",
+    '"a"/* comment shellcheck markdownlint-cli2 prettier --check . */\n',
+    '"a"/*.tgz shellcheck */\n',
+)
+
+
+def native_route(*paths, root_document=None):
+    return workflows.NativeSteps(
+        {"markdownlint-cli2-action"},
+        manifest_paths=paths,
+        root_document=root_document,
+    )
+
+
+def stock_shell(body):
+    """Wrap commands in the stock_run sh -ec form used by container checks."""
+    return 'STOCK_NETWORK=bridge stock_run "${markdown_image}" -- sh -ec \'\n' + body + "\n'\n"
+
+
+def workflow_steps(steps):
+    return SOUND.replace(
+        "      - uses: actions/checkout@v7.0.1\n",
+        "      - uses: actions/checkout@v7.0.1\n" + steps + "\n",
+    )
+
+
+def canon_step():
+    text = (Path(__file__).parent / "configs" / "shell" / "shellcheck-step.yml").read_text()
+    return yaml.safe_load(text)[0]
+
+
+def workflow_run(source):
+    """Put source in one workflow run block without joining it to another source."""
+    return "      - run: |\n" + "\n".join(f"          {line}" for line in source.splitlines())
+
+
+def serving(monkeypatch, files):
+    """Answer each fetch from `files`, recording logical requests in path order."""
+    calls = []
+
+    def fetch(repo, path):
+        calls.append(path)
+        return base64.b64encode(files[path].encode()).decode() if path in files else None
+
+    monkeypatch.setattr(github, "fetch", fetch)
+    return calls
+
+
+def no_package_json(monkeypatch):
+    """The repository carries no package manifest, so it pins markdownlint nowhere."""
+    serving(monkeypatch, {})
+
+
+def package_json(*, scripts=None, pinned=False, section="devDependencies"):
+    document = {}
+    if scripts is not None:
+        document["scripts"] = scripts
+    if pinned:
+        document[section] = {"markdownlint-cli2": "0.25.0"}
+    return json.dumps(document)
+
+
+def pinning_package_json(monkeypatch, section="devDependencies", path="package.json"):
+    """Pin markdownlint-cli2 in one named manifest and no other."""
+    return serving(monkeypatch, {path: package_json(pinned=True, section=section)})
+
+
+def run_source(monkeypatch, source, scripts=None):
+    calls = serving(monkeypatch, {"package.json": package_json(scripts=scripts or {})})
+    workflow = workflow_steps(workflow_run(source))
+    native = workflows.native_steps("example", {"test.yml": workflow})
+    return native, calls
 
 
 def raising(error):

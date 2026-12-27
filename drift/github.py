@@ -1,10 +1,14 @@
 """Reading GitHub through `gh`, where a failed query is never read as an absent file."""
 
 import base64
+import binascii
 import json
 import subprocess
 import time
+import tomllib
 from pathlib import PurePosixPath
+
+import yaml
 
 # The answers that say this token may not read a setting: what a workflow token
 # and a user without the access are told. A rate limit is also a 403 and is not
@@ -13,7 +17,45 @@ DENIALS = ("Resource not accessible by", "must have repository read permissions"
 
 
 class GhError(RuntimeError):
-    """A gh call that could not be completed, as opposed to one that found nothing."""
+    """A sweep, query, or API envelope failure, as opposed to repository content."""
+
+
+class ContentError(RuntimeError):
+    """Invalid repository text or structure, carrying its path and cause."""
+
+    def __init__(self, path, cause):
+        self.path = path
+        self.cause = cause
+        super().__init__(f"{path}: {cause}")
+
+
+CONTENT_PARSE_ERRORS = (yaml.YAMLError, tomllib.TOMLDecodeError, json.JSONDecodeError)
+
+
+def parse_document(path, text, loader):
+    """Parse repository text and classify parser failures as content errors."""
+    try:
+        return loader(text)
+    except CONTENT_PARSE_ERRORS as error:
+        raise ContentError(path, f"{type(error).__name__}: {error}") from error
+
+
+def parse_mapping(path, text, loader, validate=None):
+    """Parse one repository mapping, rejecting content errors at its owning boundary."""
+    document = parse_document(path, text, loader)
+    if not isinstance(document, dict):
+        raise ContentError(path, "expected a mapping")
+    if validate is not None and (cause := validate(document)):
+        raise ContentError(path, cause)
+    return document
+
+
+def _api_json(answer, description):
+    """Decode one API JSON envelope, which is protocol data rather than repository content."""
+    try:
+        return json.loads(answer)
+    except (json.JSONDecodeError, TypeError) as error:
+        raise GhError(f"invalid {description}: {error}") from error
 
 
 # gh exits non-zero both for a file a repository does not carry and for a call
@@ -25,6 +67,7 @@ class GhError(RuntimeError):
 MISSING = "HTTP 404"
 
 ATTEMPTS = 3
+GH_TIMEOUT = 60
 
 # One run is one snapshot, and several files are asked for twice: the languages
 # endpoint once per language, and a workflow once for its own comparison and
@@ -52,28 +95,36 @@ def gh(*args, allow_missing=False, allow_denied=False):
     if key in _ANSWERED:
         return _ANSWERED[key]
     for attempt in range(ATTEMPTS):
-        result = subprocess.run(  # noqa: S603
-            ["gh", *args],  # noqa: S607
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode == 0:
-            _ANSWERED[key] = result.stdout
-            return result.stdout
-        if allow_denied and (
-            MISSING in result.stderr or ("HTTP 403" in result.stderr and any(d in result.stderr for d in DENIALS))
-        ):
-            _ANSWERED[key] = None
-            return None
-        if MISSING in result.stderr:
-            if allow_missing:
+        try:
+            result = subprocess.run(  # noqa: S603
+                ["gh", *args],  # noqa: S607
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=GH_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as error:
+            if attempt == ATTEMPTS - 1:
+                raise GhError(f"gh {' '.join(args)}: {GH_TIMEOUT}-second timeout") from error
+        else:
+            if result.returncode == 0:
+                _ANSWERED[key] = result.stdout
+                return result.stdout
+            if allow_denied and (
+                MISSING in result.stderr or ("HTTP 403" in result.stderr and any(d in result.stderr for d in DENIALS))
+            ):
                 _ANSWERED[key] = None
                 return None
-            raise GhError(f"gh {' '.join(args)}: {result.stderr.strip()}")
+            if MISSING in result.stderr:
+                if allow_missing:
+                    _ANSWERED[key] = None
+                    return None
+                raise GhError(f"gh {' '.join(args)}: {result.stderr.strip()}")
+            if attempt == ATTEMPTS - 1:
+                raise GhError(f"gh {' '.join(args)}: {result.stderr.strip()}")
         if attempt < ATTEMPTS - 1:
             time.sleep(2**attempt)
-    raise GhError(f"gh {' '.join(args)}: {result.stderr.strip()}")
+    raise AssertionError("gh retry loop exhausted without a result")
 
 
 def tree_paths(repo):
@@ -89,13 +140,25 @@ def tree_paths(repo):
         if "Git Repository is empty" in str(error):
             return {}
         raise
-    try:
-        tree = json.loads(answer)
-        if tree["truncated"]:
-            raise GhError(f"the file tree of {repo} came back truncated")
-        return {entry["path"]: entry["type"] for entry in tree["tree"]}
-    except (json.JSONDecodeError, KeyError, TypeError) as error:
-        raise GhError(f"invalid file tree for {repo}") from error
+    tree = _api_json(answer, f"file tree for {repo}")
+    if (
+        not isinstance(tree, dict)
+        or not isinstance(tree.get("truncated"), bool)
+        or not isinstance(tree.get("tree"), list)
+    ):
+        raise GhError(f"invalid file tree for {repo}")
+    if tree["truncated"]:
+        raise GhError(f"the file tree of {repo} came back truncated")
+    entries = {}
+    for entry in tree["tree"]:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("path"), str)
+            or not isinstance(entry.get("type"), str)
+        ):
+            raise GhError(f"invalid file tree for {repo}")
+        entries[entry["path"]] = entry["type"]
+    return entries
 
 
 def may_hold(repo, path):
@@ -116,8 +179,18 @@ def fetch(repo, path):
     return gh("api", f"repos/{repo}/contents/{path}", "--jq", ".content", allow_missing=True)
 
 
-def decode(content):
-    return base64.b64decode(content).decode()
+def decode(repo, path, content):
+    """Decode an API content envelope, then the repository text it carries."""
+    if not isinstance(content, str):
+        raise GhError(f"invalid base64 content envelope for {repo}: {path}")
+    try:
+        raw = base64.b64decode("".join(content.split()), validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise GhError(f"invalid base64 content envelope for {repo}: {path}: {error}") from error
+    try:
+        return raw.decode()
+    except UnicodeDecodeError as error:
+        raise ContentError(path, f"invalid UTF-8: {error}") from error
 
 
 def holds_language(repo, language):
@@ -162,4 +235,13 @@ def workflow_permissions(repo):
     not have.
     """
     out = gh("api", f"repos/{repo}/actions/permissions/workflow", allow_denied=True)
-    return None if out is None else json.loads(out)
+    if out is None:
+        return None
+    settings = _api_json(out, f"workflow permissions for {repo}")
+    if (
+        not isinstance(settings, dict)
+        or not isinstance(settings.get("default_workflow_permissions"), str)
+        or not isinstance(settings.get("can_approve_pull_request_reviews"), bool)
+    ):
+        raise GhError(f"invalid workflow permissions for {repo}")
+    return settings

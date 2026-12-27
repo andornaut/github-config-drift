@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 
 import yaml
 
-from drift import workflows
+from drift import github, workflows
 
 # The files Dependabot reads for each ecosystem, matched against a file name. The
 # first ecosystem is the one a finding names; any of them covers the file.
@@ -49,6 +49,67 @@ UNMAINTAINED = {
 
 # The package.json keys Dependabot updates. A peer range is not one of them.
 NPM_DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies")
+
+
+def _npm_error(document):
+    for key in NPM_DEPENDENCIES:
+        if key in document and document[key] is not None and not isinstance(document[key], dict):
+            return f"{key} must be a mapping"
+    return None
+
+
+def _pyproject_error(document):
+    for key in ("project", "build-system", "tool"):
+        if key in document and not isinstance(document[key], dict):
+            return f"{key} must be a mapping"
+    return None
+
+
+def _cargo_error(document):
+    if "workspace" in document and not isinstance(document["workspace"], dict):
+        return "workspace must be a mapping"
+    workspace = document.get("workspace", {})
+    for key in ("members", "exclude"):
+        if key in workspace and (
+            not isinstance(workspace[key], list) or not all(isinstance(item, str) for item in workspace[key])
+        ):
+            return f"workspace.{key} must be a list of patterns"
+    return None
+
+
+def _npm_workspace_error(document):
+    if "workspaces" not in document:
+        return None
+    declared = document["workspaces"]
+    if isinstance(declared, list):
+        return None if all(isinstance(item, str) for item in declared) else "workspaces must contain only patterns"
+    if isinstance(declared, dict):
+        packages = declared.get("packages", [])
+        if isinstance(packages, list) and all(isinstance(item, str) for item in packages):
+            return None
+        return "workspaces.packages must be a list of patterns"
+    return "workspaces must be a list or a mapping"
+
+
+def _pnpm_error(document):
+    if "packages" in document and (
+        not isinstance(document["packages"], list) or not all(isinstance(item, str) for item in document["packages"])
+    ):
+        return "packages must be a list of patterns"
+    return None
+
+
+def _update_error(update):
+    ecosystem = update.get("package-ecosystem")
+    if ecosystem is not None and not isinstance(ecosystem, str):
+        return "package-ecosystem must be a name"
+    if update.get("directory") is not None and not isinstance(update["directory"], str):
+        return "directory must be a path"
+    if update.get("directories") is not None and (
+        not isinstance(update["directories"], list) or not all(isinstance(item, str) for item in update["directories"])
+    ):
+        return "directories must be a list of paths"
+    return None
 
 
 def manifest_ecosystems(path):
@@ -110,9 +171,10 @@ def has_nothing_to_update(path, text):
     name = PurePosixPath(path).name
     ecosystems = manifest_ecosystems(path)
     if name == "package.json":
-        return not any(json.loads(text).get(key) for key in NPM_DEPENDENCIES)
+        tree = github.parse_mapping(path, text, json.loads, _npm_error)
+        return not any(tree.get(key) for key in NPM_DEPENDENCIES)
     if name == "pyproject.toml":
-        tree = tomllib.loads(text)
+        tree = github.parse_mapping(path, text, tomllib.loads, _pyproject_error)
         project = tree.get("project", {})
         return not (
             project.get("dependencies")
@@ -136,13 +198,16 @@ def has_nothing_to_update(path, text):
 def workspace_patterns(paths, read, path):
     """The member patterns, and the excluded ones, of a workspace root manifest."""
     if path.name == "Cargo.toml":
-        workspace = tomllib.loads(read(str(path))).get("workspace", {})
+        tree = github.parse_mapping(str(path), read(str(path)), tomllib.loads, _cargo_error)
+        workspace = tree.get("workspace", {})
         return workspace.get("members", []), workspace.get("exclude", [])
-    declared = json.loads(read(str(path))).get("workspaces") or []
+    tree = github.parse_mapping(str(path), read(str(path)), json.loads, _npm_workspace_error)
+    declared = tree.get("workspaces") or []
     patterns = list(declared.get("packages", []) if isinstance(declared, dict) else declared)
     pnpm = str(path.with_name("pnpm-workspace.yaml"))
     if pnpm in paths:
-        patterns += (yaml.safe_load(read(pnpm)) or {}).get("packages", [])
+        pnpm_tree = github.parse_mapping(pnpm, read(pnpm), yaml.safe_load, _pnpm_error)
+        patterns += pnpm_tree.get("packages", [])
     members = [p for p in patterns if not p.startswith("!")]
     return members, [p[1:] for p in patterns if p.startswith("!")]
 
@@ -180,10 +245,13 @@ def dependabot_findings(read, paths):
     asked only where the names alone do not settle it.
     """
     label = ".github/dependabot.yml"
-    document = yaml.safe_load(read(label)) if label in paths else {"updates": []}
+    document = github.parse_document(label, read(label), yaml.safe_load) if label in paths else {"updates": []}
     updates = document.get("updates") if isinstance(document, dict) else None
     if not isinstance(updates, list) or not all(isinstance(update, dict) for update in updates):
         return [(label, "no list of updates")]
+    for update in updates:
+        if cause := _update_error(update):
+            raise github.ContentError(label, cause)
     entries = [(update.get("package-ecosystem"), entry_directories(update)) for update in updates]
 
     def covers(ecosystems, directories):

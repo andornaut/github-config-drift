@@ -101,6 +101,18 @@ def success_aggregate(dependencies, job):
     )
 
 
+def _conditional_validation_finding(job):
+    """The complaint for a conditional validation job that does not check every dependency."""
+    if "if" not in job:
+        return None
+    needs = job.get("needs", [])
+    if isinstance(needs, str):
+        needs = [needs]
+    if not needs or not success_aggregate(needs, job):
+        return "conditional validation jobs must check every dependency fail-closed"
+    return None
+
+
 def attribution_release(checkout_action, workflows, publisher):
     """A local publisher receives and verifies the event SHA after all gates."""
     if set(publisher) != {"needs", "if", "uses", "permissions", "with"}:
@@ -230,12 +242,9 @@ def attribution_dag(canon, workflows):
                 return "validation jobs cannot override failure or shell behavior"
             if "permissions" in job and job["permissions"] != canon["permissions"]:
                 return "write-permission publishing must use the validated local release workflow"
-            if "if" in job:
-                needs = job.get("needs", [])
-                if isinstance(needs, str):
-                    needs = [needs]
-                if not needs or not success_aggregate(needs, job):
-                    return "conditional validation jobs must check every dependency fail-closed"
+            complaint = _conditional_validation_finding(job)
+            if complaint:
+                return complaint
         for step in job.get("steps", []):
             if step.get("continue-on-error") or step.get("if") not in (None, "always()", "${{ always() }}"):
                 return "validation steps cannot mask failure or skip checks conditionally"
@@ -266,7 +275,7 @@ def attribution_dag(canon, workflows):
 
 
 def attribution_findings(canon_text, workflows):
-    """Keep exact legacy bytes, or verify the complete call-only contract."""
+    """Return no finding for exact canonical bytes or a valid call-only contract."""
     label = ".github/workflows/ai-attributions.yml"
     text = workflows.get("ai-attributions.yml")
     if text is None:

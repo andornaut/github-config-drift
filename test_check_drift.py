@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
-"""Unit tests for check-drift.py: check() and main()."""
+"""Unit tests for check-drift.py's repository checks and CLI."""
 
 import base64
 import json
+import runpy
 from pathlib import Path
 
 import pytest
-import yaml
 
 from drift import configs, github, inventory
-from test_support import CANONICAL_STEPS, READ_ONLY, SOUND, cd, dependabot_yml, raising, repository, run_check
+from test_support import (
+    CANONICAL_STEPS,
+    DIRECT_CONTAINER_ROUTE,
+    GAME_KIT_LOOP,
+    READ_ONLY,
+    SCRATCH_CONTAINER_ROUTE,
+    SOUND,
+    cd,
+    dependabot_yml,
+    raising,
+    repository,
+    run_check,
+    workflow_run,
+)
 
 
 def checking(answers):
@@ -47,17 +60,18 @@ class TestMain:
         assert cd.main() == 0
         assert "2 repositories checked, no drift." in capsys.readouterr().out
 
-    def test_an_unreadable_file_is_one_repositorys_finding_and_the_sweep_goes_on(self, monkeypatch, capsys):
+    def test_a_content_error_is_one_repositorys_path_aware_finding_and_the_sweep_goes_on(self, monkeypatch, capsys):
         monkeypatch.setattr(inventory, "repositories", lambda: ["broken", "sound"])
+        error = github.ContentError(".github/workflows/test.yml", "YAMLError: bad")
         monkeypatch.setattr(
             cd,
             "check",
-            checking({"broken": yaml.YAMLError("bad"), "sound": [("ruff.toml", "drifted")]}),
+            checking({"broken": error, "sound": [("ruff.toml", "drifted")]}),
         )
         assert cd.main() == 1
         out = capsys.readouterr().out
-        assert "broken: unreadable file" in out
-        assert "YAMLError" in out
+        assert "broken: .github/workflows/test.yml" in out
+        assert "YAMLError: bad" in out
         assert "sound: ruff.toml" in out
 
     def test_the_cross_repository_tally_is_reported_even_where_no_repository_drifted(self, monkeypatch, capsys):
@@ -114,6 +128,107 @@ class TestMain:
         monkeypatch.setattr(cd, "check", check)
         assert cd.main() == 0
         assert seen == [(expected, None)]
+
+
+class TestContentBoundaries:
+    @staticmethod
+    def install_repository(monkeypatch, files, workflows=(), malformed_permissions=False):
+        real_permissions = github.workflow_permissions
+        patches, _ = repository(files, workflows=workflows)
+        for name, value in patches.items():
+            monkeypatch.setattr(github, name, value)
+        if malformed_permissions:
+            content_gh = patches["gh"]
+
+            def gh(*args, **kwargs):
+                if args[1].endswith("/actions/permissions/workflow"):
+                    return "{"
+                return content_gh(*args, **kwargs)
+
+            monkeypatch.setattr(github, "gh", gh)
+            monkeypatch.setattr(github, "workflow_permissions", real_permissions)
+
+    @pytest.mark.parametrize(
+        ("path", "text", "cause"),
+        [
+            (".github/workflows/test.yml", "[]", "expected a mapping"),
+            (".lintstagedrc", "{", "JSONDecodeError"),
+            (".lintstagedrc", "[]", "expected a mapping"),
+        ],
+    )
+    def test_repository_content_names_its_path_and_later_repositories_run(self, monkeypatch, capsys, path, text, cause):
+        real_check = cd.check
+        seen = []
+
+        def check(repo, uses=None, unread=None):
+            seen.append(repo)
+            if repo == "broken":
+                names = ("test.yml",) if path.startswith(".github/workflows/") else ()
+                self.install_repository(monkeypatch, {path: text}, workflows=names)
+                return real_check(repo, uses, unread)
+            return []
+
+        monkeypatch.setattr(cd, "check", check)
+        monkeypatch.setattr(inventory, "repositories", lambda: ["broken", "sound"])
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote"])
+
+        assert cd.main() == 1
+        captured = capsys.readouterr()
+        assert f"broken: {path}" in captured.out
+        assert cause in captured.out
+        assert seen == ["broken", "sound"]
+        assert "[2/2] sound" in captured.err
+
+    def test_api_json_suppresses_the_partial_report_and_stops_later_repositories(self, monkeypatch, capsys):
+        real_check = cd.check
+        seen = []
+
+        def check(repo, uses=None, unread=None):
+            seen.append(repo)
+            if repo == "first":
+                return [("ruff.toml", "drifted")]
+            if repo == "broken":
+                self.install_repository(monkeypatch, {}, malformed_permissions=True)
+                return real_check(repo, uses, unread)
+            return []
+
+        monkeypatch.setattr(cd, "check", check)
+        monkeypatch.setattr(inventory, "repositories", lambda: ["first", "broken", "later"])
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--all-remote"])
+
+        assert cd.main() == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "invalid workflow permissions for broken" in captured.err
+        assert "Expecting property name" in captured.err
+        assert seen == ["first", "broken"]
+
+
+class TestCliBoundary:
+    @staticmethod
+    def run(monkeypatch, error):
+        monkeypatch.setattr(cd.sys, "argv", ["check-drift.py", "--source-dir", "unused"])
+        monkeypatch.setattr(inventory, "source_repositories", raising(error))
+        runpy.run_path(cd.__file__, run_name="__main__")
+
+    def test_an_unexpected_exception_prints_a_traceback_and_exits_2(self, monkeypatch, capsys):
+        with pytest.raises(SystemExit) as caught:
+            self.run(monkeypatch, RuntimeError("boom"))
+
+        assert caught.value.code == 2
+        error = capsys.readouterr().err
+        assert "Traceback (most recent call last)" in error
+        assert "RuntimeError: boom" in error
+
+    def test_keyboard_interrupt_propagates_through_the_cli_boundary(self, monkeypatch):
+        with pytest.raises(KeyboardInterrupt):
+            self.run(monkeypatch, KeyboardInterrupt())
+
+    def test_system_exit_propagates_its_status_through_the_cli_boundary(self, monkeypatch):
+        with pytest.raises(SystemExit) as caught:
+            self.run(monkeypatch, SystemExit(7))
+
+        assert caught.value.code == 7
 
 
 class TestTokenSettings:
@@ -175,14 +290,18 @@ class TestCheck:
         )
         assert {label for label, _ in found} >= {".lintstagedrc", ".husky/pre-commit"}
 
-    def test_unreadable_manifest_does_not_waive_formatting_hooks(self):
-        assert configs.expects_formatting_hooks(base64.b64encode(b"{").decode())
+    def test_an_unreadable_manifest_is_a_path_aware_content_error(self):
+        with pytest.raises(github.ContentError) as caught:
+            configs.expects_formatting_hooks("demo", base64.b64encode(b"{").decode())
+        assert caught.value.path == "package.json"
+        assert "JSONDecodeError" in caught.value.cause
 
     def test_a_repository_with_none_of_it_is_asked_for_each_gate_in_turn(self, monkeypatch):
         found, calls = self.run(monkeypatch, {})
         assert found == [
             (".markdownlint-cli2.yaml", "no markdownlint config, and every repository here holds Markdown"),
             (".github/workflows/ai-attributions.yml", "no attributions workflow"),
+            ("Makefile", "no Makefile with a check target and an isolation route"),
             (
                 "markdownlint step",
                 "no markdownlint step in any workflow, and every repository here holds Markdown",
@@ -232,6 +351,221 @@ class TestCheck:
         ]
 
     @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            ("tests/container/check", DIRECT_CONTAINER_ROUTE),
+            ("tests/container/markdown", SCRATCH_CONTAINER_ROUTE),
+        ],
+        ids=["direct", "scratch"],
+    )
+    def test_container_route_manifest_read_follows_discovery(self, monkeypatch, path, source):
+        files = {
+            "Makefile": "lint:\n\t@true\n",
+            path: source,
+            "tests/container/package.json": json.dumps({"devDependencies": {"markdownlint-cli2": "0.25.0"}}),
+            "tests/container/package-lock.json": "{}",
+            ".github/dependabot.yml": dependabot_yml(("npm", "/tests/container"), ("github-actions", "/")),
+        }
+        workflow = SOUND.replace(
+            "      - uses: actions/checkout@v7.0.1\n",
+            workflow_run("make lint") + "\n",
+        )
+        files[".github/workflows/test.yml"] = workflow
+        found, calls = self.run(monkeypatch, files, workflows=("test.yml",))
+        # The recognized route needs its container pin after discovery. The tree
+        # rules out root package.json, so no root content request precedes it.
+        assert calls == [
+            "tree",
+            "languages/Go",
+            "languages/Python",
+            "workflows/",
+            ".github/workflows/test.yml",
+            "Makefile",
+            path,
+            "tests/container/package.json",
+            ".github/dependabot.yml",
+            "permissions",
+        ]
+        assert not any(label == "markdownlint step" for label, _ in found)
+
+    def test_raw_gates_do_not_hide_a_later_quoted_root_route(self, monkeypatch):
+        canon = Path(__file__).parent / "configs"
+        manifest = json.dumps(
+            {
+                "scripts": {
+                    "lint:types": "shellcheck scripts/*.sh",
+                    "lint:node": "prettier --check .",
+                    "lint:markdown": "markdownlint-cli2",
+                },
+                "devDependencies": {"markdownlint-cli2": "0.25.0"},
+            }
+        )
+        files = {
+            ".lintstagedrc": (canon / "javascript" / "lintstagedrc").read_text(),
+            ".husky/pre-commit": (canon / "javascript" / "husky-pre-commit").read_text(),
+            ".github/dependabot.yml": dependabot_yml(("npm", "/"), ("github-actions", "/")),
+            "package.json": manifest,
+            "Makefile": "lint:\n\t@true\n",
+            "scripts/check-local.ts": "shellcheck scripts/*.sh\nmarkdownlint-cli2\nprettier --check .\n",
+            "scripts/container-check.ts": GAME_KIT_LOOP,
+            "scripts/check-source.ts": "throw new Error('later route file');\n",
+        }
+        workflow = SOUND.replace(
+            "      - uses: actions/checkout@v7.0.1\n",
+            workflow_run("shellcheck scripts/*.sh\nmarkdownlint-cli2\nprettier --check .\nmake lint") + "\n",
+        )
+        files[".github/workflows/test.yml"] = workflow
+        found, calls = self.run(monkeypatch, files, repo="andornaut/game-kit", workflows=("test.yml",))
+        assert calls == [
+            "tree",
+            "languages/Go",
+            "languages/Python",
+            ".lintstagedrc",
+            ".husky/pre-commit",
+            "workflows/",
+            ".github/workflows/test.yml",
+            "Makefile",
+            "scripts/check-local.ts",
+            "scripts/container-check.ts",
+            "package.json",
+            "scripts/check-source.ts",
+            ".github/dependabot.yml",
+            "permissions",
+        ]
+        assert calls.count("package.json") == 1
+        assert not any(label == "markdownlint step" for label, _ in found)
+
+    def test_an_unpinned_container_route_does_not_hide_a_later_pinned_root_route(self, monkeypatch):
+        canon = Path(__file__).parent / "configs"
+        manifest = json.dumps(
+            {
+                "scripts": {
+                    "lint:types": "shellcheck scripts/*.sh",
+                    "lint:node": "prettier --check .",
+                    "lint:markdown": "markdownlint-cli2",
+                },
+                "devDependencies": {"markdownlint-cli2": "0.25.0"},
+            }
+        )
+        files = {
+            ".lintstagedrc": (canon / "javascript" / "lintstagedrc").read_text(),
+            ".husky/pre-commit": (canon / "javascript" / "husky-pre-commit").read_text(),
+            ".github/dependabot.yml": dependabot_yml(
+                ("npm", "/"), ("npm", "/tests/container"), ("github-actions", "/")
+            ),
+            "package.json": manifest,
+            "tests/container/package.json": json.dumps({"devDependencies": {}}),
+            "tests/container/package-lock.json": "{}",
+            "Makefile": "lint:\n\t@true\n",
+            "tests/container/check": DIRECT_CONTAINER_ROUTE,
+            "scripts/container-check.ts": GAME_KIT_LOOP,
+        }
+        workflow = SOUND.replace(
+            "      - uses: actions/checkout@v7.0.1\n",
+            workflow_run("make lint") + "\n",
+        )
+        files[".github/workflows/test.yml"] = workflow
+        found, calls = self.run(monkeypatch, files, repo="andornaut/game-kit", workflows=("test.yml",))
+        assert calls == [
+            "tree",
+            "languages/Go",
+            "languages/Python",
+            ".lintstagedrc",
+            ".husky/pre-commit",
+            "workflows/",
+            ".github/workflows/test.yml",
+            "Makefile",
+            "tests/container/check",
+            "scripts/container-check.ts",
+            "package.json",
+            "tests/container/package.json",
+            ".github/dependabot.yml",
+            "permissions",
+        ]
+        assert not any(label == "markdownlint step" for label, _ in found)
+
+    def test_listed_route_reuses_root_and_reads_later_files_for_route_completeness(self, monkeypatch):
+        canon = Path(__file__).parent / "configs"
+        manifest = json.dumps(
+            {
+                "scripts": {
+                    "lint:types": "shellcheck scripts/*.sh",
+                    "lint:node": "prettier --check .",
+                    "lint:markdown": "markdownlint-cli2",
+                },
+                "devDependencies": {"markdownlint-cli2": "0.25.0"},
+            }
+        )
+        files = {
+            ".lintstagedrc": (canon / "javascript" / "lintstagedrc").read_text(),
+            ".husky/pre-commit": (canon / "javascript" / "husky-pre-commit").read_text(),
+            ".github/dependabot.yml": dependabot_yml(("npm", "/"), ("github-actions", "/")),
+            "package.json": manifest,
+            "Makefile": "lint:\n\t@true\n",
+            "scripts/check-local.ts": 'import "./container-check.ts";\nconst stock = "tests/container/stock";\n',
+            "scripts/container-check.ts": GAME_KIT_LOOP,
+            "scripts/check-source.ts": "throw new Error('must not be read');\n",
+        }
+        workflow = SOUND.replace(
+            "      - uses: actions/checkout@v7.0.1\n",
+            workflow_run("make lint") + "\n",
+        )
+        files[".github/workflows/test.yml"] = workflow
+        found, calls = self.run(monkeypatch, files, repo="andornaut/game-kit", workflows=("test.yml",))
+        # The loop reads root scripts during discovery. That document is reused
+        # for pin evaluation. Later files are still read because their routes
+        # may be the pinned alternative when the first route is unpinned.
+        assert calls == [
+            "tree",
+            "languages/Go",
+            "languages/Python",
+            ".lintstagedrc",
+            ".husky/pre-commit",
+            "workflows/",
+            ".github/workflows/test.yml",
+            "Makefile",
+            "scripts/check-local.ts",
+            "scripts/container-check.ts",
+            "package.json",
+            "scripts/check-source.ts",
+            ".github/dependabot.yml",
+            "permissions",
+        ]
+        assert calls.count("package.json") == 1
+        assert "scripts/check-source.ts" in calls
+        assert not any(label in {"markdownlint step", "Prettier check"} for label, _ in found)
+
+    def test_root_pin_duplicate_read_stays_at_the_existing_pin_position(self, monkeypatch):
+        canon = Path(__file__).parent / "configs"
+        manifest = json.dumps({"devDependencies": {"markdownlint-cli2": "0.25.0"}})
+        files = {
+            ".lintstagedrc": (canon / "javascript" / "lintstagedrc").read_text(),
+            ".husky/pre-commit": (canon / "javascript" / "husky-pre-commit").read_text(),
+            ".github/dependabot.yml": dependabot_yml(("npm", "/"), ("npm", "/tests/container")),
+            "package.json": manifest,
+            "tests/container/package.json": manifest,
+        }
+        found, calls = self.run(monkeypatch, files)
+        # Root is read at the existing pin position. The immediately following
+        # container read is duplicate evaluation triggered by that root pin.
+        assert calls == [
+            "tree",
+            "languages/Go",
+            "languages/Python",
+            ".lintstagedrc",
+            ".husky/pre-commit",
+            "languages/Shell",
+            "package.json",
+            "tests/container/package.json",
+            ".github/dependabot.yml",
+            "permissions",
+        ]
+        assert (
+            "markdownlint step",
+            "root package.json and tests/container/package.json both pin markdownlint-cli2",
+        ) in found
+
+    @pytest.mark.parametrize(
         ("repo", "canonical", "drift"),
         [
             ("andornaut/demo", True, False),
@@ -252,6 +586,22 @@ class TestCheck:
     def test_a_repository_matching_canon_reports_nothing_and_tallies_its_actions(self, monkeypatch):
         canon = Path(__file__).parent / "configs"
         uses = {}
+        manifest = json.dumps(
+            {
+                "scripts": {
+                    "lint:shell": 'cd "$INIT_CWD" && shellcheck scripts/*.sh',
+                    "lint:node": 'cd "$INIT_CWD" && prettier --check .',
+                    "lint:markdown": 'cd "$INIT_CWD" && markdownlint-cli2',
+                },
+                "devDependencies": {"markdownlint-cli2": "0.24.2", "prettier": "3.10.3"},
+            }
+        )
+        route = (
+            "npm ci --prefix tests/container --ignore-scripts\n"
+            "npm --prefix tests/container run lint:shell\n"
+            "npm --prefix tests/container run lint:node\n"
+            "npm --prefix tests/container run lint:markdown\n"
+        )
         found, calls = self.run(
             monkeypatch,
             {
@@ -259,23 +609,21 @@ class TestCheck:
                 ".github/workflows/ai-attributions.yml": (canon / "attributions" / "ai-attributions.yml").read_text(),
                 ".github/workflows/test.yml": SOUND.replace(
                     "      - uses: actions/checkout@v7.0.1\n",
-                    "      - uses: actions/checkout@v7.0.1\n"
-                    + CANONICAL_STEPS
-                    + "\n      - run: npx prettier --check .\n",
+                    "      - uses: actions/checkout@v7.0.1\n      - run: make lint\n",
                 ),
-                ".github/dependabot.yml": dependabot_yml(("github-actions", "/")),
+                ".github/dependabot.yml": dependabot_yml(("npm", "/tests/container"), ("github-actions", "/")),
+                "Makefile": "check lint test:\n\t@./tests/container/check-stock $@\n",
+                "tests/container/check-stock": route,
+                "tests/container/package.json": manifest,
+                "tests/container/package-lock.json": "{}",
             },
             languages=("Shell",),
             workflows=("test.yml",),
             uses=uses,
         )
         assert found == []
-        assert sorted(uses) == [
-            "DavidAnson/markdownlint-cli2-action",
-            "actions/checkout",
-            "ludeeus/action-shellcheck",
-        ]
-        # The shell lookup is never made: a workflow carrying the step answers it.
+        assert sorted(uses) == ["actions/checkout"]
+        # The shell lookup is never made: the compliant native route answers it.
         assert "languages/Shell" not in calls
 
     def test_a_repository_that_drifted_and_a_gate_it_never_added_are_reported_in_order(self, monkeypatch):
@@ -289,6 +637,7 @@ class TestCheck:
             ".markdownlint-cli2.yaml",
             ".golangci.yml",
             ".github/workflows/ai-attributions.yml",
+            "Makefile",
             "markdownlint step",
             "Prettier check",
         ]

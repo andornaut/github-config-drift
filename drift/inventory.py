@@ -76,10 +76,15 @@ def source_repositories(source_dir):
                 continue
             subdirs.clear()
             git_dir = directory / ".git"
-            if not git_dir.is_symlink() and (match := pattern.fullmatch(checkout_origin(git_dir))):
-                name = match[1].lower()
-                if name.partition("/")[0] in OWNERS:
-                    names.add(name)
+            if git_dir.is_symlink():
+                continue
+            match = pattern.fullmatch(checkout_origin(git_dir))
+            if not match:
+                continue
+            name = match[1].lower()
+            if name.partition("/")[0] not in OWNERS:
+                continue
+            names.add(name)
     except (OSError, RuntimeError) as error:
         raise github.GhError(f"cannot scan source directory {source_dir}: {error}") from error
     return names

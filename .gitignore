@@ -35,9 +35,6 @@ GEMINI.md
 /.claude/*
 !/.claude/skills
 
-# Local release archive output.
-/dist/
-
 # Coordination state, worker worktrees and installed tools.
 /.*-kit/
 /.worktrees/

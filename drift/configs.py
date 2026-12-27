@@ -63,14 +63,11 @@ def strip(tree, paths):
     return tree
 
 
-def expects_formatting_hooks(content):
+def expects_formatting_hooks(repo, content):
     """Private manifests that only install Coordination Kit need no npm formatting hooks."""
     if content is None:
         return False
-    try:
-        manifest = json.loads(github.decode(content))
-    except ValueError:
-        return True
+    manifest = github.parse_mapping("package.json", github.decode(repo, "package.json", content), json.loads)
     if not isinstance(manifest, dict) or manifest.keys() - {"name"} != {"private", "devDependencies"}:
         return True
     dependencies = manifest["devDependencies"]
@@ -98,9 +95,9 @@ def dropped_ignores(canon_text, repo_text):
 
     Adding to this list is a local decision, which is why the key is not
     compared whole. Dropping from it is not: node_modules is what keeps a local
-    run from walking a dependency tree that CI's checkout does not have, and the
-    agent instruction files are local-only, so a copy that stops naming them
-    starts linting files that are not in the repository.
+    run from walking a dependency tree that CI's checkout does not have, and local
+    instruction files would otherwise be linted even though CI's checkout does not
+    have them.
 
     An entry IGNORE_ALTERNATIVES names is satisfied by any one of its spellings,
     and is reported under the canonical one so the finding still says what to go
@@ -112,12 +109,19 @@ def dropped_ignores(canon_text, repo_text):
 
 
 def local_rules(tree):
-    """Exclusion rules a repository has marked as its own are not drift."""
+    """Drop local linters while keeping the shared part of a mixed rule compared."""
     rules = tree.get("linters", {}).get("exclusions", {}).get("rules")
     if isinstance(rules, list):
-        tree["linters"]["exclusions"]["rules"] = [
-            r for r in rules if "govet" not in (r.get("linters") or []) and "tparallel" not in (r.get("linters") or [])
-        ]
+        kept = []
+        for rule in rules:
+            linters = rule.get("linters") or []
+            shared = [name for name in linters if name not in ("govet", "tparallel")]
+            if shared:
+                rule["linters"] = shared
+                kept.append(rule)
+            elif not linters:
+                kept.append(rule)
+        tree["linters"]["exclusions"]["rules"] = kept
     return tree
 
 
@@ -134,14 +138,18 @@ def diff_trees(canon, theirs):
     )
 
 
-def compare_structured(name, canon_text, repo_text, loader, locals_):
-    canon = strip(loader(canon_text), locals_)
-    theirs = strip(loader(repo_text), locals_)
+def _compare_trees(name, canon, theirs, locals_):
+    canon = strip(canon, locals_)
+    theirs = strip(theirs, locals_)
     if name == "go":
         canon, theirs = local_rules(canon), local_rules(theirs)
     if canon == theirs:
         return None
     return diff_trees(canon, theirs)
+
+
+def compare_structured(name, canon_text, repo_text, loader, locals_):
+    return _compare_trees(name, loader(canon_text), loader(repo_text), locals_)
 
 
 def compare_bytes(canon_text, repo_text):
@@ -152,18 +160,62 @@ def compare_bytes(canon_text, repo_text):
     )
 
 
+def _config_error(label, document):
+    """A complaint for an invalid nested config shape, or None."""
+    if label == "go":
+        linters = document.get("linters", {})
+        if not isinstance(linters, dict):
+            return "linters must be a mapping"
+        exclusions = linters.get("exclusions", {})
+        if not isinstance(exclusions, dict):
+            return "linters.exclusions must be a mapping"
+        if "rules" in exclusions:
+            rules = exclusions["rules"]
+            if not isinstance(rules, list):
+                return "linters.exclusions.rules must be a list"
+            for rule in rules:
+                if not isinstance(rule, dict):
+                    return "each Go exclusion rule must be a mapping"
+                if "linters" in rule and (
+                    not isinstance(rule["linters"], list) or not all(isinstance(name, str) for name in rule["linters"])
+                ):
+                    return "each Go exclusion rule's linters must be a list of names"
+    if (
+        label == "markdown"
+        and "ignores" in document
+        and (
+            not isinstance(document["ignores"], list)
+            or not all(isinstance(entry, str) for entry in document["ignores"])
+        )
+    ):
+        return "ignores must be a list of patterns"
+    return None
+
+
+def _dropped_ignores(canon, theirs):
+    canon_entries = canon.get("ignores") or []
+    their_entries = set(theirs.get("ignores") or [])
+    return [
+        entry
+        for entry in canon_entries
+        if not any(form <= their_entries for form in IGNORE_ALTERNATIVES.get(entry, ({entry},)))
+    ]
+
+
 def config_findings(loader, locals_, label, path, canon_text, repo_text):
     """Every finding for one lint config a repository does carry."""
+    canon = loader(canon_text)
+    theirs = github.parse_mapping(path, repo_text, loader, lambda document: _config_error(label, document))
     found = []
-    diff = compare_structured(label, canon_text, repo_text, loader, locals_)
+    # strip() rewrites its inputs, so read the ignore lists before comparing.
+    missing = _dropped_ignores(canon, theirs) if label == "markdown" else []
+    diff = _compare_trees(label, canon, theirs, locals_)
     if diff:
         found.append((path, diff))
     # The Markdown ignore list is not compared whole, so the entries canon names
     # in it are asked for separately.
-    if label == "markdown":
-        missing = dropped_ignores(canon_text, repo_text)
-        if missing:
-            found.append((path, "ignores no longer names: " + ", ".join(missing)))
+    if missing:
+        found.append((path, "ignores no longer names: " + ", ".join(missing)))
     return found
 
 
@@ -178,9 +230,9 @@ def absent_config_findings(holds, present):
     # config is a gate nobody added rather than one that does not apply.
     if "markdown" not in present:
         found.append((".markdownlint-cli2.yaml", "no markdownlint config, and every repository here holds Markdown"))
-    # Go and Python are skipped where the language is absent. A repository that
-    # holds the language and carries no config has a gate nobody added, which
-    # reads exactly like one every file passed.
+    # Go and Python are skipped where the language is absent. Where GitHub reports
+    # the language, a missing config is reported as a gate nobody added rather than
+    # a passing gate.
     for label, path, language in (("go", ".golangci.yml", "Go"), ("python", "ruff.toml", "Python")):
         if label not in present and holds(language):
             found.append((path, f"no {label} config, and GitHub reports {language}"))
