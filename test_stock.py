@@ -107,6 +107,7 @@ def docker(tmp_path):
     binary.mkdir()
     path = binary / "docker"
     path.write_text("""#!/bin/bash
+set -e
 printf '%s\\0' "$@" >> "$DOCKER_LOG"
 case "$1" in
  image) printf 'sha256:%064d\\n' 0 ;;
@@ -115,7 +116,9 @@ case "$1" in
    if [[ $1 == --cidfile ]]; then printf '%064d\\n' 0 > "$2"; break; fi
    shift
   done
-  if [[ -n ${FAKE_OUTPUT:-} ]]; then stat -c 'mode during run: %a' "$FAKE_OUTPUT"; fi
+  if [[ -n ${FAKE_OUTPUT:-} ]]; then
+   stat -c 'mode during run: %a owner during run: %u:%g' "$FAKE_OUTPUT"
+  fi
   printf 'native payload\\n'
   exit "${FAKE_RESULT:-0}"
   ;;
@@ -124,12 +127,25 @@ case "$1" in
 esac
 """)
     path.chmod(0o755)
+    identity = binary / "id"
+    identity.write_text("""#!/bin/bash
+case "$1" in
+ -u) printf '%s\\n' "${FAKE_UID:-19001}" ;;
+ -g) printf '%s\\n' "${FAKE_GID:-19001}" ;;
+ *) exit 2 ;;
+esac
+""")
+    identity.chmod(0o755)
     log = tmp_path / "docker.args"
+    log.touch()
     env = {
         **os.environ,
         "PATH": f"{binary}:{os.environ['PATH']}",
         "DOCKER_LOG": str(log),
+        "FAKE_UID": "19001",
+        "FAKE_GID": "19001",
     }
+    env.pop("STOCK_OUTPUT_DIR", None)
     return env, log
 
 
@@ -221,28 +237,148 @@ def test_explicit_output_directory_is_bound_writable(project, docker):
 
 
 @pytest.mark.parametrize("status", ["0", "37"], ids=["passing", "failing"])
-def test_output_directory_is_writable_only_during_the_run(project, docker, status):
-    env, _ = docker
+def test_output_uses_caller_ids_and_preserves_host_mode(project, docker, status):
+    env, log = docker
     output = project.parent / "output"
     output.mkdir()
     output.chmod(0o750)
-    env |= {"FAKE_OUTPUT": str(output), "FAKE_RESULT": status}
-    result = shell(env, 'stock_begin "$2"; STOCK_OUTPUT_DIR=$4 stock_run "$3" -- true', project, IMAGE, output)
+    env |= {
+        "FAKE_UID": "23001",
+        "FAKE_GID": "23002",
+        "FAKE_OUTPUT": str(output),
+        "FAKE_RESULT": status,
+    }
+    result = shell(
+        env,
+        'stock_begin "$2"; STOCK_OUTPUT_DIR=$4 stock_run "$3" -- true',
+        project,
+        IMAGE,
+        output,
+    )
     assert result.returncode == int(status), result.stderr
-    assert "mode during run: 1777" in result.stdout
+    assert "mode during run: 750" in result.stdout
     assert output.stat().st_mode & 0o7777 == 0o750
+    arguments = log.read_bytes().split(b"\0")
+    assert arguments[arguments.index(b"--user") + 1] == b"23001:23002"
+    for path in (b"/work", b"/scratch", b"/tmp"):
+        mount = next(item for item in arguments if item.startswith(path + b":"))
+        assert b"uid=23001,gid=23002" in mount
 
 
-def test_output_directory_mode_is_restored_when_interrupted(project, docker):
+def test_missing_output_is_created_by_the_caller_before_docker(project, docker):
     env, _ = docker
+    output = project.parent / "missing-output"
+    env |= {"FAKE_UID": "23001", "FAKE_GID": "23002", "FAKE_OUTPUT": str(output)}
+    result = shell(
+        env,
+        'stock_begin "$2"; STOCK_OUTPUT_DIR=$4 stock_run "$3" -- true',
+        project,
+        IMAGE,
+        output,
+    )
+    assert result.returncode == 0, result.stderr
+    assert output.is_dir()
+    stat = output.stat()
+    assert (stat.st_uid, stat.st_gid) == (os.getuid(), os.getgid())
+    assert f"owner during run: {os.getuid()}:{os.getgid()}" in result.stdout
+
+
+def test_output_creation_failure_prevents_docker(project, docker):
+    env, log = docker
+    blocker = project.parent / "blocker"
+    blocker.write_text("not a directory\n")
+    output = blocker / "output"
+    script = (
+        'stock_begin "$2"; '
+        'if STOCK_OUTPUT_DIR=$4 stock_run "$3" -- true; then status=0; else status=$?; fi; '
+        'exit "$status"'
+    )
+    result = shell(env, script, project, IMAGE, output)
+    assert result.returncode != 0
+    assert log.read_bytes() == b""
+
+
+def test_no_output_uses_fixed_ids(project, docker):
+    env, log = docker
+    env |= {"FAKE_UID": "0", "FAKE_GID": "0"}
+    result = shell(env, 'stock_begin "$2"; stock_run "$3" -- true; stock_finish', project, IMAGE)
+    assert result.returncode == 0, result.stderr
+    arguments = log.read_bytes().split(b"\0")
+    assert arguments[arguments.index(b"--user") + 1] == b"19001:19001"
+    for path in (b"/work", b"/scratch", b"/tmp"):
+        mount = next(item for item in arguments if item.startswith(path + b":"))
+        assert b"uid=19001,gid=19001" in mount
+
+
+@pytest.mark.parametrize(
+    "invocation",
+    [
+        'stock_run "$3" -- true',
+        'stock_run_image "$3" -- true',
+        'stock_readonly "$3" /bin/true',
+    ],
+    ids=["run", "run-image", "readonly"],
+)
+def test_root_output_is_refused_before_source_output_or_docker(project, docker, invocation):
+    env, log = docker
     output = project.parent / "output"
-    output.mkdir()
-    output.chmod(0o750)
-    script = 'stock_begin "$2"; _stock_open_output "$3"; stat -c "opened: %a" "$3"; kill -TERM $$'
+    source_copy = project.parent / "source-copy"
+    env |= {"FAKE_UID": "0", "FAKE_GID": "0", "SOURCE_COPY_LOG": str(source_copy)}
+    script = (
+        'stock_begin "$2"; '
+        'stock_copy_source() { printf "called\\n" >> "$SOURCE_COPY_LOG"; }; '
+        "STOCK_OUTPUT_DIR=$4 " + invocation
+    )
+    result = shell(env, script, project, IMAGE, output)
+    assert result.returncode == 2, result.stderr
+    assert "STOCK_OUTPUT_DIR requires a nonroot caller; refusing UID 0." in result.stderr
+    assert not output.exists()
+    assert not source_copy.exists()
+    assert log.read_bytes() == b""
+
+
+def test_root_direct_container_is_refused_before_container_removal(project, docker):
+    env, log = docker
+    output = project.parent / "output"
+    env |= {"FAKE_UID": "0", "FAKE_GID": "0"}
+    script = (
+        'stock_begin "$2"; '
+        'printf "%064d\\n" 0 > "$cidfile"; '
+        'if STOCK_OUTPUT_DIR=$4 _stock_container image "$3" /bin/true; then status=0; else status=$?; fi; '
+        'rm -f -- "$cidfile"; '
+        'exit "$status"'
+    )
+    result = shell(env, script, project, IMAGE, output)
+    assert result.returncode == 2, result.stderr
+    assert "STOCK_OUTPUT_DIR requires a nonroot caller; refusing UID 0." in result.stderr
+    assert not output.exists()
+    assert log.read_bytes() == b""
+
+
+def test_root_output_is_refused_before_stock_begin_creates_scratch(project, docker, tmp_path):
+    env, log = docker
+    output = project.parent / "output"
+    mktemp_call = project.parent / "mktemp-call"
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    env |= {
+        "FAKE_UID": "0",
+        "FAKE_GID": "0",
+        "MKTEMP_LOG": str(mktemp_call),
+        "TMPDIR": str(temporary),
+    }
+    before = list(temporary.iterdir())
+    assert before == []
+    script = (
+        'mktemp() { printf "called\\n" >> "$MKTEMP_LOG"; command mktemp "$@"; }; STOCK_OUTPUT_DIR=$3 stock_begin "$2"'
+    )
     result = shell(env, script, project, output)
-    assert result.returncode == 143, result.stderr
-    assert "opened: 1777" in result.stdout
-    assert output.stat().st_mode & 0o7777 == 0o750
+    assert result.returncode == 2, result.stderr
+    assert "STOCK_OUTPUT_DIR requires a nonroot caller; refusing UID 0." in result.stderr
+    assert list(temporary.iterdir()) == before
+    assert not mktemp_call.exists()
+    assert not output.exists()
+    assert log.read_bytes() == b""
 
 
 def test_native_failure_status_is_preserved(project, docker):

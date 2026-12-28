@@ -126,9 +126,14 @@ execution and cleanup. `stock_run` copies selected public source into a read-onl
 that source view directly at `/work`. Git metadata and credential-shaped files are
 excluded. Custom images copy their source through their Dockerfile.
 
-Checks run as nonroot UID `19001`, with temporary HOME and scratch storage, a
-read-only root filesystem, dropped capabilities and no privilege escalation.
-Defaults are four CPUs, 4 GiB memory, bounded processes and `nofile=256:256`.
+Container-only checks run as fixed nonroot UID:GID `19001:19001`, including
+tmpfs ownership. With `STOCK_OUTPUT_DIR` set, the helper instead uses the
+caller's nonroot UID and GID for Docker and for `/work`, `/scratch` and `/tmp`
+tmpfs ownership. It refuses UID 0 with status 2 before source or output
+directory creation and before Docker calls. All runs retain temporary HOME and
+scratch storage, a read-only root filesystem, dropped capabilities and no
+privilege escalation. Defaults are four CPUs, 4 GiB memory, bounded processes
+and `nofile=256:256`.
 Set `CHECK_CPUS` on runners with fewer than four CPUs. Project resource settings
 may also adjust memory and scratch sizes. The stock default is no network. This
 repository enables bridge networking for the Python and Markdown containers,
@@ -136,8 +141,10 @@ including dependency installation and checks; ShellCheck remains read-only with
 no network.
 
 Projects write ordinary build outputs. The shared helper also permits an explicit
-output-directory bind when a project needs files from a container. Existing
-macOS-only checks retain their native sandbox route.
+output-directory bind when a project needs files from a container. It creates a
+missing host output with `mkdir -p` as the caller before `docker run` and never
+changes the host directory's permissions. Existing macOS-only checks retain
+their native sandbox route.
 
 ## References
 
