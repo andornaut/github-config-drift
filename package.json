@@ -1,7 +1,7 @@
 {
   "private": true,
   "devDependencies": {
-    "@andornaut/coordination-kit": "https://github.com/andornaut/coordination-kit/releases/download/v0.48.0/coordination-kit-0.48.0.tgz",
+    "@andornaut/coordination-kit": "https://github.com/andornaut/coordination-kit/releases/download/v0.49.0/coordination-kit-0.49.0.tgz",
     "lint-staged": "17.7.1",
     "prettier": "3.10.3"
   }
